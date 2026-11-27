@@ -23,5 +23,10 @@
 ## Принятые
 
 - `0001-grammers-vmesto-tdlib.md` — ядро на `grammers` (MTProto 2.0, Rust) вместо tdlib.
-- `0002-hranenie-vektorov.md` — хранилище временных рядов (redb vs SQLite) — открыто до M1.
-- `0003-shcema-profile-core.md` — схема типов между крейтами — открыто до M0.
+- `0002-hranenie-vektorov.md` — хранилище временных рядов (redb vs SQLite).
+- `0003-shcema-profile-core.md` — схема типов между крейтами.
+- `0004-ui-stack.md` — стек приложения.
+- `0005-tos-compliance.md` — границы соответствия ToS Telegram.
+- `0006-textstats-schema-v2.md` — `TextStats` в `MessageEvent`, схема v2.
+- `0007-sqlite-bez-bundled.md` — `rusqlite` без `bundled`.
+- `0008-schema-v3-okno-i-raspredeleniya.md` — схема v3: `chat_id_hash`, квантили задержки, гистограмма длины — одним подъёмом версии.

@@ -34,7 +34,7 @@
 
 ## Текущее состояние кода
 
-- `crates/profile-core`: `MessageEvent` (схема v2 — поле `text: TextStats`), `AttachmentKind`, `TextStats`, `StyleFeatures`, `BehaviorFeatures`, `WindowFeatures`, `SCHEMA_VERSION = 2`, `SchemaError`, трейт `EventSource`, `SourceError`.
+- `crates/profile-core`: `MessageEvent` (схема v2 — поле `text: TextStats`), `AttachmentKind`, `TextStats`, `StyleFeatures`, `BehaviorFeatures`, `WindowFeatures`, `SCHEMA_VERSION = 2`, `SchemaError`, трейт `EventSource`, `SourceError`. Схема v3 (`chat_id_hash`, `LatencyQuantiles`, `LengthHistogram`) решена ADR 0008, но в коде ещё не поднята — поднимает владелец этого крейта.
 - `crates/session`: `text_stats()` и `normalize()`/`normalize_with()` — текст умирает здесь; `hash_id()` (blake3); `MockSource`; `export::parse_export`/`ExportSource` — разбор `result.json`.
 - `crates/session/src/live.rs` (фича `live-session`): `LiveConfig::from_env` (`TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE`), `LiveSession::open` (SqliteSession + SenderPool), `ensure_login` (код из stdin), `stream` + `next_event` (catch_up), `event_from_message`, `peer_key`. Пять юнит-тестов без сети; сама сеть проверяется на запасном аккаунте.
 - grammers — git-зависимость с пином `11e13a9`, включает `sqlite-storage`; `rusqlite` без `bundled` (ADR 0007), нужен системный `libsqlite3-dev`.
