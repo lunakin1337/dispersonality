@@ -1,4 +1,6 @@
 //! `dispersonality analyze <result.json> [--window-days N] [--db PATH]`
+//! `dispersonality optout <db> <chat-hash-hex> on|off`
+//! `dispersonality dashboard <db> [--out PATH]`
 //! `dispersonality login [--session PATH]`  — с фича-флагом `live-session`
 //! `dispersonality watch [--session PATH]`  — с фича-флагом `live-session`
 
@@ -9,11 +11,15 @@ dispersonality — анализ собственного экспорта Telegr
 
 Использование:
   dispersonality analyze <result.json> [--window-days N] [--db PATH]
+  dispersonality optout <db> <chat-hash-hex> on|off
+  dispersonality dashboard <db> [--out PATH]
+  dispersonality bench <result.json> [--window-days N]
   dispersonality login [--session PATH]     (нужна сборка --features live-session)
   dispersonality watch [--session PATH]     (нужна сборка --features live-session)
 
   --window-days N   длина окна агрегации в днях (по умолчанию 7)
   --db PATH         путь к SQLite-файлу; без флага окна не сохраняются
+  --out PATH        куда писать дашборд (по умолчанию dispersonality.html)
   --session PATH    файл сессии grammers (по умолчанию dispersonality.session)
 ";
 
@@ -31,6 +37,9 @@ fn main() -> ExitCode {
 fn run(args: &[String]) -> Result<ExitCode, String> {
     match args.first().map(String::as_str) {
         Some("analyze") => analyze(&args[1..]),
+        Some("optout") => optout(&args[1..]),
+        Some("dashboard") => dashboard(&args[1..]),
+        Some("bench") => bench(&args[1..]),
         Some(cmd @ ("login" | "watch" | "probe")) => live(cmd, &args[1..]),
         Some("-h") | Some("--help") | None => {
             print!("{USAGE}");
@@ -38,6 +47,89 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         Some(other) => Err(format!("неизвестная команда `{other}`\n\n{USAGE}")),
     }
+}
+
+fn optout(args: &[String]) -> Result<ExitCode, String> {
+    let [db, hash, state] = args else {
+        return Err(format!(
+            "нужно: optout <db> <chat-hash-hex> on|off\n\n{USAGE}"
+        ));
+    };
+    let enabled = match state.as_str() {
+        "on" => true,
+        "off" => false,
+        other => return Err(format!("третьим аргументом on или off, а не `{other}`")),
+    };
+    let chat = u64::from_str_radix(hash.trim_start_matches("0x"), 16)
+        .map_err(|e| format!("хеш чата `{hash}`: {e}"))?;
+    cli::set_optout(db, chat, enabled).map_err(|e| e.to_string())?;
+    println!(
+        "чат {chat:016x}: {}",
+        if enabled {
+            "выключен, окна удалены"
+        } else {
+            "включён обратно"
+        }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn dashboard(args: &[String]) -> Result<ExitCode, String> {
+    let mut db = None;
+    let mut out = "dispersonality.html".to_string();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--out" => {
+                out = it
+                    .next()
+                    .ok_or_else(|| format!("--out требует путь\n\n{USAGE}"))?
+                    .clone()
+            }
+            other => db = Some(other.to_string()),
+        }
+    }
+    let db = db.ok_or_else(|| format!("нужна база: dashboard <db>\n\n{USAGE}"))?;
+    let chats = cli::write_dashboard(&db, &out).map_err(|e| e.to_string())?;
+    println!("дашборд: {out} (чатов: {chats})");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn bench(args: &[String]) -> Result<ExitCode, String> {
+    let mut path = None;
+    let mut window_days = 7u32;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--window-days" => {
+                window_days = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("--window-days требует число\n\n{USAGE}"))?
+            }
+            other => path = Some(other.to_string()),
+        }
+    }
+    let path = path.ok_or_else(|| format!("нужен файл: bench <result.json>\n\n{USAGE}"))?;
+    let json = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let started = std::time::Instant::now();
+    let report = cli::analyze(&json, window_days, None).map_err(|e| e.to_string())?;
+    let elapsed = started.elapsed();
+    let per_sec = if elapsed.as_secs_f64() > 0.0 {
+        report.messages as f64 / elapsed.as_secs_f64()
+    } else {
+        f64::INFINITY
+    };
+    println!(
+        "сообщений: {}, окон: {}, чатов: {}",
+        report.messages, report.windows, report.chats
+    );
+    println!(
+        "разбор и признаки: {:.1} мс, {:.0} сообщений/с",
+        elapsed.as_secs_f64() * 1000.0,
+        per_sec
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 fn analyze(args: &[String]) -> Result<ExitCode, String> {
@@ -93,7 +185,12 @@ fn analyze(args: &[String]) -> Result<ExitCode, String> {
     if report.per_chat.len() > 1 {
         println!("по чатам:");
         for chat in &report.per_chat {
-            let vector: Vec<String> = chat.vector.iter().map(|v| format!("{v:.3}")).collect();
+            let vector: Vec<String> = chat
+                .vector
+                .values
+                .iter()
+                .map(|v| format!("{v:.3}"))
+                .collect();
             println!(
                 "  чат {:016x}: окон {}, вектор [{}]",
                 chat.chat_id_hash,

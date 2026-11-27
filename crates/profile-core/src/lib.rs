@@ -15,6 +15,13 @@ pub struct TextStats {
     /// Заглавные буквы / буквы, 0.0 — букв нет.
     pub uppercase_ratio: f64,
     pub word_count: u32,
+    /// Различных словоформ (нижний регистр, только буквы и цифры), ADR 0009.
+    /// Наружу как TTR не выносится: на коротком сообщении это шум.
+    #[serde(default)]
+    pub unique_words: u32,
+    /// Сегментов с `[.!?…]` или переводом строки и хотя бы одним словом.
+    #[serde(default)]
+    pub sentence_count: u32,
 }
 
 /// Событие сообщения без содержимого. Единственный тип, проходящий
@@ -51,6 +58,13 @@ pub struct StyleFeatures {
     pub punctuation_rate: f64,
     pub question_rate: f64,
     pub uppercase_rate: f64,
+    /// Среднее TTR по сообщениям с числом слов не меньше порога (ADR 0009).
+    /// `0.0` — таких сообщений в окне нет или снапшот старше v4.
+    #[serde(default)]
+    pub ttr: f64,
+    /// Σ слов / Σ предложений по окну; `0.0` — предложений нет.
+    #[serde(default)]
+    pub mean_sentence_words: f64,
 }
 
 /// Поведенческие признаки одного окна.
@@ -117,7 +131,7 @@ pub struct WindowFeatures {
     pub length_histogram: LengthHistogram,
 }
 
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 impl Default for WindowFeatures {
     fn default() -> Self {
@@ -156,6 +170,11 @@ impl WindowFeatures {
             self.length_histogram = LengthHistogram::default();
             self.chat_id_hash = 0;
         }
+        if self.schema_version < 4 {
+            // v3-снапшот не содержал этих признаков: «нет данных», а не нули.
+            self.style.ttr = 0.0;
+            self.style.mean_sentence_words = 0.0;
+        }
         Ok(self)
     }
 }
@@ -193,6 +212,8 @@ mod tests {
                 has_question: true,
                 uppercase_ratio: 0.25,
                 word_count: 2,
+                unique_words: 1,
+                sentence_count: 1,
             },
         }
     }
@@ -236,6 +257,31 @@ mod tests {
         assert_eq!(back.chat_id_hash, 0);
         assert_eq!(back.latency, None);
         assert_eq!(back.length_histogram.total, 0);
+    }
+
+    #[test]
+    fn v3_snapshot_reads_without_ttr_and_sentence_data() {
+        // v3-JSON не содержит ttr/mean_sentence_words: поля должны
+        // прочитаться как «нет данных», а не сломать разбор.
+        let v3 = r#"{"schema_version":3,"chat_id_hash":5,"style":{"mean_length":10.0,
+            "length_var":1.0,"punctuation_rate":0.1,"question_rate":0.2,
+            "uppercase_rate":0.3},"behavior":{"messages_per_day":2.0,
+            "night_share":0.1,"reply_latency_mean":60.0},"window":[0,604800],
+            "latency":null,"length_histogram":{"buckets":[0,0,0,0,0,0,0,0],"total":0}}"#;
+        let w = serde_json::from_str::<WindowFeatures>(v3)
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert_eq!(w.schema_version, 3);
+        assert_eq!(w.style.ttr, 0.0);
+        assert_eq!(w.style.mean_sentence_words, 0.0);
+        assert_eq!(w.style.mean_length, 10.0);
+        // v4-запись в v3-читателе не принимается
+        let v5 = WindowFeatures {
+            schema_version: 5,
+            ..Default::default()
+        };
+        assert!(v5.validate().is_err());
     }
 
     #[test]

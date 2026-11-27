@@ -5,10 +5,14 @@
 //! текущего времени. Момент наблюдения (`end`) передаётся аргументом,
 //! чтобы тест мог зафиксировать границы.
 
+pub mod dashboard;
+
 use profile_core::WindowFeatures;
 
-/// Порядок компонент вектора фиксирован и версионируется вместе со схемой.
-pub const VECTOR_LEN: usize = 4;
+/// Порядок компонент вектора фиксирован и версионируется вместе со схемой:
+/// `[mean_length, length_var, messages_per_day, night_share, ttr,
+/// mean_sentence_words]` (ADR 0009).
+pub const VECTOR_LEN: usize = 6;
 
 /// Сутки в секундах: окна хранят границы в секундах.
 pub const DAY_SECS: i64 = 86_400;
@@ -42,6 +46,8 @@ pub fn aggregate(windows: &[WindowFeatures]) -> ProfileVector {
         sums[1] += w.style.length_var;
         sums[2] += w.behavior.messages_per_day;
         sums[3] += w.behavior.night_share;
+        sums[4] += w.style.ttr;
+        sums[5] += w.style.mean_sentence_words;
     }
     let n = windows.len() as f64;
     ProfileVector {
@@ -74,6 +80,8 @@ pub fn profile_for_period(windows: &[WindowFeatures], start: i64, end: i64) -> P
         sums[1] += w.style.length_var * weight;
         sums[2] += w.behavior.messages_per_day * weight;
         sums[3] += w.behavior.night_share * weight;
+        sums[4] += w.style.ttr * weight;
+        sums[5] += w.style.mean_sentence_words * weight;
     }
     if weight_total <= 0.0 {
         return ProfileVector { values: Vec::new() };
@@ -150,6 +158,44 @@ pub fn daily_series(windows: &[WindowFeatures]) -> Vec<f64> {
         }
     }
     series
+}
+
+/// Профиль одного чата: вектор, горизонты и дрейф только по его окнам.
+///
+/// Дрейф осмыслен внутри личности; общий вектор по всем чатам его размывает,
+/// поэтому отчёт всегда строится по отдельным чатам.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatReport {
+    pub chat_id_hash: u64,
+    pub windows: usize,
+    pub vector: ProfileVector,
+    pub horizons: Vec<HorizonProfile>,
+    /// Сдвиг режима (см. [`detect_drift`]); `None` — данных меньше трёх
+    /// месяцев или режим стабилен.
+    pub drift: Option<DriftSignal>,
+}
+
+/// Отчёты по чатам, отсортированные по хешу личности.
+pub fn chat_reports(windows: &[WindowFeatures]) -> Vec<ChatReport> {
+    let mut per_chat: std::collections::BTreeMap<u64, Vec<WindowFeatures>> =
+        std::collections::BTreeMap::new();
+    for w in windows {
+        per_chat.entry(w.chat_id_hash).or_default().push(w.clone());
+    }
+    per_chat
+        .into_iter()
+        .map(|(chat_id_hash, owned)| {
+            let end = owned.iter().map(|w| w.window.1).max().unwrap_or(0);
+            let series = daily_series(&owned);
+            ChatReport {
+                chat_id_hash,
+                windows: owned.len(),
+                vector: aggregate(&owned),
+                horizons: horizon_profiles(&owned, end),
+                drift: detect_drift(&series, &DriftConfig::default()),
+            }
+        })
+        .collect()
 }
 
 /// Параметры детектора дрейфа.

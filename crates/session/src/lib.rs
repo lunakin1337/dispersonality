@@ -18,14 +18,24 @@ pub fn text_stats(text: &str) -> TextStats {
     let mut letters = 0usize;
     let mut uppercase = 0usize;
     let mut has_question = false;
+    // Словоформы: нижний регистр, разделитель — любой не-алфавитно-цифровой
+    // символ. Множество живёт только здесь и наружу не выходит (ADR 0009).
+    let mut unique: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut token = String::new();
+    let mut sentence_count = 0u32;
+    let mut segment_has_word = false;
     for ch in text.chars() {
         if ch.is_whitespace() {
+            if ch == '\n' && segment_has_word {
+                sentence_count += 1;
+                segment_has_word = false;
+            }
+            if !token.is_empty() {
+                unique.insert(std::mem::take(&mut token));
+            }
             continue;
         }
         non_space += 1;
-        if ch == '?' || ch == '؟' {
-            has_question = true;
-        }
         if ch.is_alphanumeric() {
             if ch.is_alphabetic() {
                 letters += 1;
@@ -33,9 +43,29 @@ pub fn text_stats(text: &str) -> TextStats {
                     uppercase += 1;
                 }
             }
-        } else if ch.is_ascii_punctuation() || is_unicode_punctuation(ch) {
-            punctuation += 1;
+            segment_has_word = true;
+            token.extend(ch.to_lowercase());
+        } else {
+            if !token.is_empty() {
+                unique.insert(std::mem::take(&mut token));
+            }
+            if matches!(ch, '.' | '!' | '?' | '؛' | '…') && segment_has_word {
+                sentence_count += 1;
+                segment_has_word = false;
+            }
+            if ch == '?' || ch == '؟' {
+                has_question = true;
+            }
+            if ch.is_ascii_punctuation() || is_unicode_punctuation(ch) {
+                punctuation += 1;
+            }
         }
+    }
+    if !token.is_empty() {
+        unique.insert(token);
+    }
+    if segment_has_word {
+        sentence_count += 1;
     }
     TextStats {
         punctuation_rate: if non_space == 0 {
@@ -50,6 +80,8 @@ pub fn text_stats(text: &str) -> TextStats {
             uppercase as f64 / letters as f64
         },
         word_count: text.split_whitespace().count() as u32,
+        unique_words: unique.len() as u32,
+        sentence_count,
     }
 }
 
@@ -154,6 +186,29 @@ mod tests {
 
     fn ev(text: &str) -> MessageEvent {
         normalize(text, 1, 1, 2, 100, true).unwrap()
+    }
+
+    #[test]
+    fn unique_words_ignore_case_and_punctuation() {
+        let s = text_stats("Привет, привет! ПРИВЕТ.");
+        assert_eq!(s.unique_words, 1);
+        // "hello" и "hello," — одна словоформа
+        assert_eq!(text_stats("hello, hello world").unique_words, 2);
+        // пунктуация без слов не даёт словоформ
+        assert_eq!(text_stats("!!! ...").unique_words, 0);
+        // цифры считаются словами
+        assert_eq!(text_stats("42 42 7").unique_words, 2);
+    }
+
+    #[test]
+    fn sentences_count_segments_with_words() {
+        assert_eq!(text_stats("Привет, мир! Как дела?").sentence_count, 2);
+        assert_eq!(text_stats("Одно предложение без знака").sentence_count, 1);
+        assert_eq!(text_stats("Раз\nдва\n\nтри").sentence_count, 3);
+        assert_eq!(text_stats("...").sentence_count, 0);
+        assert_eq!(text_stats("").sentence_count, 0);
+        // слова без точки в конце всё равно дают предложение
+        assert_eq!(text_stats("Привет. Пока").sentence_count, 2);
     }
 
     #[test]

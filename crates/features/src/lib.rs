@@ -16,6 +16,11 @@ fn hour_of(timestamp: i64, time_offset_hours: i32) -> u32 {
 /// Границы «ночи»: 00:00–05:59 локального времени.
 const NIGHT_HOURS: u32 = 6;
 
+/// Ниже этого числа слов TTR сообщения — шум (ADR 0009): «да» и «ок»
+/// дают TTR 1.0 и завысили бы окно. Порог фиксирован, чтобы значения
+/// оставались сравнимыми между версиями.
+pub const TTR_MIN_WORDS: u32 = 5;
+
 /// Среднее по сообщениям, у которых есть слова: пустые и медиа-сообщения
 /// не должны занижать ставки.
 fn mean_over_text<F: Fn(&MessageEvent) -> f64>(events: &[MessageEvent], f: F) -> f64 {
@@ -56,6 +61,40 @@ pub fn style_features(events: &[MessageEvent]) -> StyleFeatures {
             mean_over_text(events, |e| if e.text.has_question { 1.0 } else { 0.0 })
         },
         uppercase_rate: mean_over_text(events, |e| e.text.uppercase_ratio),
+        ttr: ttr(events),
+        mean_sentence_words: mean_sentence_words(events),
+    }
+}
+
+/// Среднее TTR по сообщениям не короче [`TTR_MIN_WORDS`]; `0.0` — таких нет.
+pub fn ttr(events: &[MessageEvent]) -> f64 {
+    let long: Vec<&MessageEvent> = events
+        .iter()
+        .filter(|e| e.text.word_count >= TTR_MIN_WORDS)
+        .collect();
+    if long.is_empty() {
+        0.0
+    } else {
+        long.iter()
+            .map(|e| f64::from(e.text.unique_words) / f64::from(e.text.word_count))
+            .sum::<f64>()
+            / long.len() as f64
+    }
+}
+
+/// Слов на предложение по окну: `Σ слов / Σ предложений`, а не среднее
+/// средних — иначе сообщение из одного предложения весило бы как абзац.
+pub fn mean_sentence_words(events: &[MessageEvent]) -> f64 {
+    let mut words = 0u64;
+    let mut sentences = 0u64;
+    for e in events {
+        words += u64::from(e.text.word_count);
+        sentences += u64::from(e.text.sentence_count);
+    }
+    if sentences == 0 {
+        0.0
+    } else {
+        words as f64 / sentences as f64
     }
 }
 
@@ -183,9 +222,51 @@ mod tests {
                 has_question: question,
                 uppercase_ratio: upper,
                 word_count: words,
+                ..Default::default()
             },
             ..ev(ts, 10, true)
         }
+    }
+
+    fn ev_words(ts: i64, words: u32, unique: u32, sentences: u32) -> MessageEvent {
+        MessageEvent {
+            text: TextStats {
+                word_count: words,
+                unique_words: unique,
+                sentence_count: sentences,
+                ..Default::default()
+            },
+            ..ev(ts, 20, true)
+        }
+    }
+
+    #[test]
+    fn ttr_skips_messages_shorter_than_threshold() {
+        // 4 слова — ниже порога: TTR такого сообщения 1.0 и в окно не идёт
+        let short = ev_words(1, 4, 4, 1);
+        assert_eq!(ttr(std::slice::from_ref(&short)), 0.0);
+        // 5 слов, 4 различных → 0.8
+        let edge = ev_words(2, 5, 4, 1);
+        assert!((ttr(std::slice::from_ref(&edge)) - 0.8).abs() < 1e-9);
+        // среднее по двум длинным: (4/5 + 10/10) / 2
+        let long = ev_words(3, 10, 10, 2);
+        assert!((ttr(&[edge.clone(), long]) - 0.9).abs() < 1e-9);
+        // пустой вход и одни короткие — ноль, а не деление на ноль
+        assert_eq!(ttr(&[]), 0.0);
+        assert_eq!(ttr(&[short]), 0.0);
+    }
+
+    #[test]
+    fn sentence_length_is_word_rate_not_mean_of_means() {
+        // Одно длинное сообщение (10 слов, 1 предложение) и одно короткое
+        // (2 слова, 2 предложения): ставка 12/3 = 4, а не (10 + 1) / 2.
+        let long = ev_words(1, 10, 8, 1);
+        let short = ev_words(2, 2, 2, 2);
+        assert!((mean_sentence_words(&[long, short]) - 4.0).abs() < 1e-9);
+        // без предложений — ноль
+        assert_eq!(mean_sentence_words(&[]), 0.0);
+        let no_sentences = ev_words(3, 10, 8, 0);
+        assert_eq!(mean_sentence_words(&[no_sentences]), 0.0);
     }
 
     #[test]

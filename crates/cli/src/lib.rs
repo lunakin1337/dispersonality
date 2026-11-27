@@ -13,6 +13,8 @@ pub enum CliError {
     Store(#[from] profile::StoreError),
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("файл: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 pub struct Report {
@@ -24,42 +26,47 @@ pub struct Report {
     pub horizons: Vec<analysis::HorizonProfile>,
     /// Всё то же по отдельности на каждый чат: дрейф имеет смысл только
     /// внутри одной личности, общий вектор его размывает.
-    pub per_chat: Vec<ChatReport>,
+    pub per_chat: Vec<analysis::ChatReport>,
 }
 
-/// Профиль одного чата.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChatReport {
-    pub chat_id_hash: u64,
-    pub windows: usize,
-    pub vector: Vec<f64>,
-    pub horizons: Vec<analysis::HorizonProfile>,
-    /// Сдвиг режима: последние 30 дней против предыдущих 60. `None` — данных
-    /// меньше трёх месяцев или режим стабилен.
-    pub drift: Option<analysis::DriftSignal>,
-}
-
-/// Отчёты по чатам, отсортированные по хешу личности.
-pub fn chat_reports(windows: &[WindowFeatures]) -> Vec<ChatReport> {
-    let mut per_chat: BTreeMap<u64, Vec<&WindowFeatures>> = BTreeMap::new();
-    for w in windows {
-        per_chat.entry(w.chat_id_hash).or_default().push(w);
+/// Отчёт по базе: все сохранённые окна без экспорта.
+///
+/// Нужен для дашборда: `analyze` может быть запущен на другом хосте, а база
+/// при этом лежит здесь.
+pub fn report_from_db(db: &str) -> Result<Report, CliError> {
+    let store = profile::FeatureStore::open(rusqlite::Connection::open(db)?)?;
+    let chats = store.chats()?;
+    let mut windows = Vec::new();
+    for chat in &chats {
+        windows.extend(store.range(*chat, 0, i64::MAX)?);
     }
-    per_chat
-        .into_iter()
-        .map(|(chat_id_hash, ws)| {
-            let owned: Vec<WindowFeatures> = ws.into_iter().cloned().collect();
-            let end = owned.iter().map(|w| w.window.1).max().unwrap_or(0);
-            let series = analysis::daily_series(&owned);
-            ChatReport {
-                chat_id_hash,
-                windows: owned.len(),
-                vector: analysis::aggregate(&owned).values,
-                horizons: analysis::horizon_profiles(&owned, end),
-                drift: analysis::detect_drift(&series, &analysis::DriftConfig::default()),
-            }
-        })
-        .collect()
+    let end = windows.iter().map(|w| w.window.1).max().unwrap_or(0);
+    Ok(Report {
+        chats: chats.len(),
+        messages: 0,
+        windows: windows.len(),
+        vector: analysis::aggregate(&windows).values,
+        horizons: analysis::horizon_profiles(&windows, end),
+        per_chat: analysis::chat_reports(&windows),
+    })
+}
+
+/// Дашборд по базе: HTML пишется в `out` и путь возвращается.
+pub fn write_dashboard(db: &str, out: &str) -> Result<usize, CliError> {
+    let report = report_from_db(db)?;
+    let page = analysis::dashboard::html(&report.per_chat);
+    std::fs::write(out, page)?;
+    Ok(report.chats)
+}
+
+pub use analysis::chat_reports;
+
+/// Включить/выключить чат в хранилище (ADR 0005). Включение удаляет окна
+/// чата: opt-out убирает уже собранное, а не только прекращает сбор.
+pub fn set_optout(db: &str, chat_id_hash: u64, enabled: bool) -> Result<(), CliError> {
+    let store = profile::FeatureStore::open(rusqlite::Connection::open(db)?)?;
+    store.set_optout(chat_id_hash, enabled)?;
+    Ok(())
 }
 
 /// Разбор экспорта и нарезка на окна по `window_days` дней на чат.
@@ -69,12 +76,14 @@ pub fn build_windows(
     json: &str,
     window_days: u32,
     time_offset_hours: i32,
-) -> Result<(usize, usize, Vec<WindowFeatures>), CliError> {
+) -> Result<(BTreeMap<u64, usize>, Vec<WindowFeatures>), CliError> {
     let events = session::export::parse_export(json)?;
-    let chats: HashSet<u64> = events.iter().map(|e| e.chat_id_hash).collect();
-    let messages = events.len();
+    let mut messages_per_chat: BTreeMap<u64, usize> = BTreeMap::new();
+    for e in &events {
+        *messages_per_chat.entry(e.chat_id_hash).or_default() += 1;
+    }
     let windows = windows_from_events(&events, window_days.max(1), time_offset_hours);
-    Ok((chats.len(), messages, windows))
+    Ok((messages_per_chat, windows))
 }
 
 fn windows_from_events(
@@ -123,13 +132,21 @@ pub fn analyze_tz(
     db: Option<&str>,
     time_offset_hours: i32,
 ) -> Result<Report, CliError> {
-    let (chats, messages, windows) = build_windows(json, window_days, time_offset_hours)?;
+    let (mut per_chat_messages, mut windows) = build_windows(json, window_days, time_offset_hours)?;
     if let Some(path) = db {
         let store = profile::FeatureStore::open(rusqlite::Connection::open(path)?)?;
+        // Opt-out (ADR 0005): выключенный чат не попадает ни в отчёт, ни в БД.
+        let excluded: HashSet<u64> = store.opted_out()?.into_iter().collect();
+        for chat in &excluded {
+            per_chat_messages.remove(chat);
+        }
+        windows.retain(|w| !excluded.contains(&w.chat_id_hash));
         for w in &windows {
             store.put(w)?;
         }
     }
+    let chats = per_chat_messages.len();
+    let messages = per_chat_messages.values().sum();
     let vector = analysis::aggregate(&windows).values;
     // Конец наблюдения — конец самого позднего окна: горизонты считаются
     // назад от него, а не от «сейчас», чтобы прогон был воспроизводим.
@@ -168,22 +185,22 @@ mod tests {
 
     #[test]
     fn counts_chats_and_messages() {
-        let (chats, messages, windows) = build_windows(EXPORT, 7, 3).unwrap();
-        assert_eq!(chats, 2);
-        assert_eq!(messages, 3);
+        let (per_chat, windows) = build_windows(EXPORT, 7, 3).unwrap();
+        assert_eq!(per_chat.len(), 2);
+        assert_eq!(per_chat.values().sum::<usize>(), 3);
         assert_eq!(windows.len(), 2);
     }
 
     #[test]
     fn one_day_window_splits_messages() {
-        let (_, _, windows) = build_windows(EXPORT, 1, 3).unwrap();
+        let (_, windows) = build_windows(EXPORT, 1, 3).unwrap();
         // чат 7: два сообщения в один день → 1 окно; чат 8 → 1 окно
         assert_eq!(windows.len(), 2);
     }
 
     #[test]
     fn windows_carry_chat_identity_and_bounds() {
-        let (_, _, windows) = build_windows(EXPORT, 7, 3).unwrap();
+        let (_, windows) = build_windows(EXPORT, 7, 3).unwrap();
         assert_eq!(windows[0].window.1 - windows[0].window.0, 7 * 86_400);
         // личность окна = хеш чата; нулевой хеш хранилище отклоняет
         assert!(windows.iter().all(|w| w.chat_id_hash != 0));
@@ -196,7 +213,7 @@ mod tests {
     fn messages_per_day_uses_window_days_not_span() {
         // Оба сообщения чата "7" в пределах часа; при окне 7 дней
         // messages_per_day = 2/7, а не 2.
-        let (_, _, windows) = build_windows(EXPORT, 7, 3).unwrap();
+        let (_, windows) = build_windows(EXPORT, 7, 3).unwrap();
         let chat7 = windows
             .iter()
             .find(|w| w.chat_id_hash == session::hash_id("chat:7"))
@@ -209,10 +226,14 @@ mod tests {
     }
 
     #[test]
-    fn analyze_produces_four_value_vector() {
+    fn analyze_produces_six_value_vector() {
         let report = analyze(EXPORT, 7, None).unwrap();
-        assert_eq!(report.vector.len(), 4);
+        assert_eq!(report.vector.len(), analysis::VECTOR_LEN);
+        assert_eq!(report.vector.len(), 6);
         assert!(report.vector[0] > 0.0);
+        // TTR на одном коротком сообщении — «нет данных», а не ноль-обманка
+        assert_eq!(report.vector[4], 0.0);
+        assert!(report.vector[5] > 0.0);
     }
 
     #[test]
@@ -230,6 +251,22 @@ mod tests {
         // в квартал попадают оба окна
         assert_eq!(report.horizons[2].windows, 2);
         assert!(!report.horizons[0].vector.is_empty());
+    }
+
+    #[test]
+    fn analyze_skips_opted_out_chat() {
+        let dir = std::env::temp_dir().join(format!("disp-optout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("p.db");
+        let db_path = db.to_str().unwrap();
+        let first = analyze(EXPORT, 7, Some(db_path)).unwrap();
+        assert_eq!(first.per_chat.len(), 2);
+        let victim = first.per_chat[0].chat_id_hash;
+        set_optout(db_path, victim, true).unwrap();
+        let second = analyze(EXPORT, 7, Some(db_path)).unwrap();
+        assert_eq!(second.per_chat.len(), 1);
+        assert_ne!(second.per_chat[0].chat_id_hash, victim);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -8,8 +8,10 @@
 use profile_core::WindowFeatures;
 use rusqlite::Connection;
 
-/// Версия схемы БД. 0 — структура до ADR 0008 (без `chat_id_hash`).
-const DB_USER_VERSION: i32 = 1;
+/// Версия схемы БД. 0 — структура до ADR 0008 (без `chat_id_hash`),
+/// 1 — v3 (PK `(chat_id_hash, window_start, window_end)`),
+/// 2 — добавлен opt-out по чату (ADR 0005).
+const DB_USER_VERSION: i32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -73,6 +75,17 @@ impl FeatureStore {
                 conn.execute_batch("PRAGMA user_version = 1;")?;
             }
         }
+        if uv < 2 {
+            // Opt-out по чату (ADR 0005): таблица отдельная, окна в неё не
+            // пишутся вовсе, а при включении флага старые удаляются.
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS chat_optout (
+                     chat_id_hash INTEGER PRIMARY KEY,
+                     opted_out    INTEGER NOT NULL
+                 );",
+            )?;
+            conn.execute_batch("PRAGMA user_version = 2;")?;
+        }
         Ok(Self { conn })
     }
 
@@ -96,6 +109,39 @@ impl FeatureStore {
             ],
         )?;
         Ok(())
+    }
+
+    /// Включить/выключить чат (ADR 0005). При включении окна чата удаляются:
+    /// opt-out должен убирать уже собранное, а не только прекращать сбор.
+    pub fn set_optout(&self, chat_id_hash: u64, enabled: bool) -> Result<(), StoreError> {
+        if chat_id_hash == 0 {
+            return Err(StoreError::MissingChatIdentity);
+        }
+        self.conn.execute(
+            "INSERT INTO chat_optout (chat_id_hash, opted_out) VALUES (?1, ?2)
+             ON CONFLICT(chat_id_hash) DO UPDATE SET opted_out = excluded.opted_out",
+            rusqlite::params![chat_id_hash as i64, enabled as i32],
+        )?;
+        if enabled {
+            self.conn.execute(
+                "DELETE FROM window_features WHERE chat_id_hash = ?1",
+                rusqlite::params![chat_id_hash as i64],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Хеши личностей, выключенных пользователем.
+    pub fn opted_out(&self) -> Result<Vec<u64>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT chat_id_hash FROM chat_optout WHERE opted_out = 1")?;
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r? as u64);
+        }
+        Ok(out)
     }
 
     /// Окна одного чата в интервале [start, end).
@@ -202,6 +248,31 @@ mod tests {
         ));
         assert!(matches!(
             store.range(0, 0, 10),
+            Err(StoreError::MissingChatIdentity)
+        ));
+    }
+
+    #[test]
+    fn optout_deletes_windows_and_is_listed() {
+        let store = FeatureStore::open(Connection::open_in_memory().unwrap()).unwrap();
+        store.put(&sample(7, 0)).unwrap();
+        store.put(&sample(8, 0)).unwrap();
+        assert!(store.opted_out().unwrap().is_empty());
+
+        store.set_optout(7, true).unwrap();
+        assert_eq!(store.opted_out().unwrap(), vec![7]);
+        // окна выключенного чата удалены, соседний не тронут
+        assert!(store.range(7, 0, 10_000).unwrap().is_empty());
+        assert_eq!(store.range(8, 0, 10_000).unwrap().len(), 1);
+
+        // выключение можно снять, окна при этом не возвращаются
+        store.set_optout(7, false).unwrap();
+        assert!(store.opted_out().unwrap().is_empty());
+        assert!(store.range(7, 0, 10_000).unwrap().is_empty());
+
+        // нулевая личность недопустима и здесь
+        assert!(matches!(
+            store.set_optout(0, true),
             Err(StoreError::MissingChatIdentity)
         ));
     }
