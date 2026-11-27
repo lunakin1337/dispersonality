@@ -1,0 +1,277 @@
+//! Живая сессия grammers (ADR 0001, 0005) — за фича-флагом `live-session`.
+//!
+//! Здесь единственное место, где появляется сеть. Все сетевые функции
+//! не покрыты юнит-тестами: проверка — только на запасном аккаунте.
+
+use crate::{hash_id, normalize_with};
+use profile_core::{AttachmentKind, MessageEvent};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use grammers_client::client::UpdateStream;
+use grammers_client::message::Message;
+use grammers_client::sender::UpdatesConfiguration;
+use grammers_client::session::storages::SqliteSession;
+use grammers_client::session::types::PeerId;
+use grammers_client::session::updates::UpdatesLike;
+use grammers_client::update::Update;
+use grammers_client::{Client, InvocationError, SenderPool, SignInError};
+
+/// Имя файла сессии по умолчанию (в `.gitignore`, это секрет).
+pub const DEFAULT_SESSION_FILE: &str = "dispersonality.session";
+
+#[derive(Debug, thiserror::Error)]
+pub enum LiveError {
+    #[error("нет переменной окружения {0}")]
+    MissingEnv(&'static str),
+    #[error("TELEGRAM_API_ID должен быть числом, получено `{0}`")]
+    BadApiId(String),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("telegram: {0}")]
+    Telegram(String),
+    #[error("сессия защищена паролем — автоматический вход невозможен, нужен пароль облака")]
+    PasswordRequired,
+    #[error("код подтверждения не введён")]
+    NoCode,
+}
+
+impl From<InvocationError> for LiveError {
+    fn from(e: InvocationError) -> Self {
+        LiveError::Telegram(e.to_string())
+    }
+}
+
+impl From<Box<dyn std::error::Error + Send + Sync>> for LiveError {
+    fn from(e: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        LiveError::Telegram(e.to_string())
+    }
+}
+
+impl From<grammers_client::session::storages::SqliteSessionError> for LiveError {
+    fn from(e: grammers_client::session::storages::SqliteSessionError) -> Self {
+        LiveError::Telegram(e.to_string())
+    }
+}
+
+#[derive(Clone)]
+pub struct LiveConfig {
+    pub api_id: i32,
+    pub api_hash: String,
+    pub phone: String,
+    pub session_path: PathBuf,
+}
+
+impl LiveConfig {
+    /// Чистая сборка конфига — тестируется без окружения.
+    pub fn from_values(
+        api_id: &str,
+        api_hash: &str,
+        phone: &str,
+        session_path: impl Into<PathBuf>,
+    ) -> Result<Self, LiveError> {
+        let api_id = api_id
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| LiveError::BadApiId(api_id.to_string()))?;
+        let api_hash = api_hash.trim().to_string();
+        if api_hash.is_empty() {
+            return Err(LiveError::MissingEnv("TELEGRAM_API_HASH"));
+        }
+        let phone = phone.trim().to_string();
+        if phone.is_empty() {
+            return Err(LiveError::MissingEnv("TELEGRAM_PHONE"));
+        }
+        Ok(Self {
+            api_id,
+            api_hash,
+            phone,
+            session_path: session_path.into(),
+        })
+    }
+
+    /// Секреты — только из окружения (Vault), никогда из файлов.
+    pub fn from_env(session_path: impl Into<PathBuf>) -> Result<Self, LiveError> {
+        let var = |key: &'static str| std::env::var(key).map_err(|_| LiveError::MissingEnv(key));
+        Self::from_values(
+            &var("TELEGRAM_API_ID")?,
+            &var("TELEGRAM_API_HASH")?,
+            &var("TELEGRAM_PHONE")?,
+            session_path,
+        )
+    }
+
+    /// Конфиг только для проверки соединения: нужен один `api_id`.
+    pub fn api_only(api_id: &str, session_path: impl Into<PathBuf>) -> Result<Self, LiveError> {
+        let api_id = api_id
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| LiveError::BadApiId(api_id.to_string()))?;
+        Ok(Self {
+            api_id,
+            api_hash: String::new(),
+            phone: String::new(),
+            session_path: session_path.into(),
+        })
+    }
+}
+
+/// Стабильный ключ пира для псевдонимизации: вид пира + сырой id.
+pub fn peer_key(id: PeerId) -> String {
+    format!("{:?}:{}", id.kind(), id.bare_id_unchecked())
+}
+
+pub struct LiveSession {
+    client: Client,
+    updates: Option<tokio::sync::mpsc::Receiver<UpdatesLike>>,
+    phone: String,
+    api_hash: String,
+}
+
+impl LiveSession {
+    /// Открыть сессию из файла и поднять пул отправителя.
+    pub async fn open(config: &LiveConfig) -> Result<Self, LiveError> {
+        let session = Arc::new(SqliteSession::open(&config.session_path).await?);
+        let SenderPool {
+            runner,
+            handle,
+            updates,
+        } = SenderPool::new(session, config.api_id);
+        tokio::spawn(runner.run());
+        Ok(Self {
+            client: Client::new(handle),
+            updates: Some(updates),
+            phone: config.phone.clone(),
+            api_hash: config.api_hash.clone(),
+        })
+    }
+
+    pub async fn is_authorized(&self) -> Result<bool, LiveError> {
+        Ok(self.client.is_authorized().await?)
+    }
+
+    /// Проверка живого соединения без логина: MTProto-хендшейк и RPC.
+    pub async fn nearest_dc(&self) -> Result<String, LiveError> {
+        use grammers_client::tl;
+        match self
+            .client
+            .invoke(&tl::functions::help::GetNearestDc {})
+            .await?
+        {
+            tl::enums::NearestDc::Dc(dc) => Ok(format!(
+                "{}: текущий DC {}, ближайший DC {}",
+                dc.country, dc.this_dc, dc.nearest_dc
+            )),
+        }
+    }
+
+    /// Вход: код запрашивается у Telegram и передаётся извне (stdin/UI).
+    /// `read_code` вызывается только если сессия не авторизована.
+    pub async fn ensure_login(
+        &self,
+        read_code: impl Fn() -> Option<String>,
+    ) -> Result<(), LiveError> {
+        if self.is_authorized().await? {
+            return Ok(());
+        }
+        let token = self
+            .client
+            .request_login_code(&self.phone, &self.api_hash)
+            .await?;
+        let code = read_code().ok_or(LiveError::NoCode)?;
+        match self.client.sign_in(&token, code.trim()).await {
+            Ok(_user) => Ok(()),
+            Err(SignInError::PasswordRequired(_)) => Err(LiveError::PasswordRequired),
+            Err(e) => Err(LiveError::Telegram(e.to_string())),
+        }
+    }
+
+    /// Поток обновлений с закрытием пропусков (пиры должны быть в кеше сессии).
+    pub async fn stream(&mut self) -> Result<UpdateStream, LiveError> {
+        let updates = self
+            .updates
+            .take()
+            .ok_or_else(|| LiveError::Telegram("поток обновлений уже занят".to_string()))?;
+        let config = UpdatesConfiguration { catch_up: true };
+        Ok(self.client.stream_updates(updates, config).await?)
+    }
+
+    /// Ближайшее обновление-сообщение, уже нормализованное в `MessageEvent`.
+    pub async fn next_event(stream: &mut UpdateStream) -> Result<Option<MessageEvent>, LiveError> {
+        loop {
+            match stream.next().await? {
+                Update::NewMessage(m) => {
+                    if let Some(event) = event_from_message(&m) {
+                        return Ok(Some(event));
+                    }
+                }
+                _ => continue,
+            }
+        }
+    }
+}
+
+/// Сообщение grammers → событие без текста. `None` для сообщений без
+/// отправителя и сервисных.
+pub fn event_from_message(m: &Message) -> Option<MessageEvent> {
+    let sender = m.sender_id()?;
+    normalize_with(
+        m.text(),
+        hash_id(&peer_key(m.peer_id())),
+        i64::from(m.id()),
+        hash_id(&peer_key(sender)),
+        m.date().as_second(),
+        m.outgoing(),
+        AttachmentKind::None,
+    )
+    .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_parses_values() {
+        let cfg = LiveConfig::from_values("12345", "abc", "+70000000000", "s.db").unwrap();
+        assert_eq!(cfg.api_id, 12_345);
+        assert_eq!(cfg.session_path, PathBuf::from("s.db"));
+    }
+
+    #[test]
+    fn config_rejects_non_numeric_api_id() {
+        assert!(matches!(
+            LiveConfig::from_values("12ab", "h", "+7", "s.db"),
+            Err(LiveError::BadApiId(_))
+        ));
+    }
+
+    #[test]
+    fn config_requires_hash_and_phone() {
+        assert!(matches!(
+            LiveConfig::from_values("1", "  ", "+7", "s.db"),
+            Err(LiveError::MissingEnv("TELEGRAM_API_HASH"))
+        ));
+        assert!(matches!(
+            LiveConfig::from_values("1", "h", "", "s.db"),
+            Err(LiveError::MissingEnv("TELEGRAM_PHONE"))
+        ));
+    }
+
+    #[test]
+    fn peer_key_is_stable_for_same_peer() {
+        let a = peer_key(PeerId::user_unchecked(111));
+        let b = peer_key(PeerId::user_unchecked(111));
+        let c = peer_key(PeerId::user_unchecked(222));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn peer_keys_differ_between_kinds_with_same_id() {
+        assert_ne!(
+            peer_key(PeerId::user_unchecked(5)),
+            peer_key(PeerId::channel_unchecked(5))
+        );
+    }
+}

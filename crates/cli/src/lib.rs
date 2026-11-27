@@ -1,0 +1,143 @@
+//! Конвейер «экспорт → окна → признаки → хранилище → вектор».
+//! Первый запускаемый артефакт проекта (M0): проверяет весь путь
+//! без сети, телефона и api_id.
+
+use profile_core::{MessageEvent, WindowFeatures};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CliError {
+    #[error("экспорт: {0}")]
+    Export(#[from] session::export::ExportError),
+    #[error("хранилище: {0}")]
+    Store(#[from] profile::StoreError),
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+pub struct Report {
+    pub chats: usize,
+    pub messages: usize,
+    pub windows: usize,
+    pub vector: Vec<f64>,
+}
+
+/// Разбор экспорта и нарезка на окна по `window_days` дней на чат.
+pub fn build_windows(
+    json: &str,
+    window_days: u32,
+) -> Result<(usize, usize, Vec<WindowFeatures>), CliError> {
+    let events = session::export::parse_export(json)?;
+    let chats: HashSet<u64> = events.iter().map(|e| e.chat_id_hash).collect();
+    let messages = events.len();
+    let windows = windows_from_events(&events, window_days.max(1));
+    Ok((chats.len(), messages, windows))
+}
+
+fn windows_from_events(events: &[MessageEvent], window_days: u32) -> Vec<WindowFeatures> {
+    let secs = i64::from(window_days) * 86_400;
+    let mut per_chat: BTreeMap<u64, Vec<&MessageEvent>> = BTreeMap::new();
+    for e in events {
+        per_chat.entry(e.chat_id_hash).or_default().push(e);
+    }
+    let mut out = Vec::new();
+    for chat_events in per_chat.values() {
+        let Some(first) = chat_events.first() else {
+            continue;
+        };
+        let mut buckets: BTreeMap<i64, Vec<MessageEvent>> = BTreeMap::new();
+        for e in chat_events {
+            let index = (e.timestamp - first.timestamp).div_euclid(secs);
+            buckets.entry(index).or_default().push((*e).clone());
+        }
+        for (index, group) in buckets {
+            let start = first.timestamp + index * secs;
+            let mut f = features::window_features(&group);
+            f.window = (start, start + secs);
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Полный прогон: окна, агрегат, при необходимости запись в SQLite.
+pub fn analyze(json: &str, window_days: u32, db: Option<&str>) -> Result<Report, CliError> {
+    let (chats, messages, windows) = build_windows(json, window_days)?;
+    if let Some(path) = db {
+        let store = profile::FeatureStore::open(rusqlite::Connection::open(path)?)?;
+        for w in &windows {
+            store.put(w)?;
+        }
+    }
+    let vector = analysis::aggregate(&windows).values;
+    Ok(Report {
+        chats,
+        messages,
+        windows: windows.len(),
+        vector,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXPORT: &str = r#"{
+      "personal_information": {"user_id": 111},
+      "chats": {"list": [
+        {"id": 7, "type": "personal_chat", "messages": [
+          {"id": 1, "type": "message", "date_unixtime": "1705314225",
+           "from_id": "user111", "text": "Привет!"},
+          {"id": 2, "type": "message", "date_unixtime": "1705320000",
+           "from_id": "user222", "text": "Привет, как дела?"}
+        ]},
+        {"id": 8, "type": "personal_chat", "messages": [
+          {"id": 1, "type": "message", "date_unixtime": "1705500000",
+           "from_id": "user111", "text": "ну что"}
+        ]}
+      ]}
+    }"#;
+
+    #[test]
+    fn counts_chats_and_messages() {
+        let (chats, messages, windows) = build_windows(EXPORT, 7).unwrap();
+        assert_eq!(chats, 2);
+        assert_eq!(messages, 3);
+        assert_eq!(windows.len(), 2);
+    }
+
+    #[test]
+    fn one_day_window_splits_messages() {
+        let (_, _, windows) = build_windows(EXPORT, 1).unwrap();
+        // чат 7: два сообщения в один день → 1 окно; чат 8 → 1 окно
+        assert_eq!(windows.len(), 2);
+    }
+
+    #[test]
+    fn windows_carry_their_time_bounds() {
+        let (_, _, windows) = build_windows(EXPORT, 7).unwrap();
+        assert_eq!(windows[0].window.1 - windows[0].window.0, 7 * 86_400);
+        assert!(windows.iter().all(|w| w.schema_version >= 1));
+    }
+
+    #[test]
+    fn analyze_produces_four_value_vector() {
+        let report = analyze(EXPORT, 7, None).unwrap();
+        assert_eq!(report.vector.len(), 4);
+        assert!(report.vector[0] > 0.0);
+    }
+
+    #[test]
+    fn analyze_writes_via_feature_store() {
+        let dir = std::env::temp_dir().join(format!("disp-{}-{}", std::process::id(), 1));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+        let p = path.to_string_lossy().to_string();
+        let report = analyze(EXPORT, 7, Some(&p)).unwrap();
+        assert_eq!(report.windows, 2);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let store = profile::FeatureStore::open(conn).unwrap();
+        assert_eq!(store.range(0, i64::MAX).unwrap().len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

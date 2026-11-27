@@ -1,0 +1,5 @@
+/target
+/screenshots
+*.session
+*.session-journal
+dispersonality.db

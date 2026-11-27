@@ -1,0 +1,23 @@
+[package]
+name = "cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dispersonality"
+path = "src/main.rs"
+
+[features]
+# Живая сессия grammers подключается только по флагу (ADR 0005).
+live-session = ["session/live-session", "dep:tokio"]
+
+[dependencies]
+profile-core = { path = "../profile-core" }
+features = { path = "../features" }
+session = { path = "../session" }
+profile = { path = "../profile" }
+analysis = { path = "../analysis" }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }

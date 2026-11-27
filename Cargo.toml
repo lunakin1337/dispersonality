@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/profile-core",
+    "crates/features",
+    "crates/session",
+    "crates/profile",
+    "crates/analysis",
+    "crates/matching",
+    "crates/cli",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rusqlite = { version = "0.32" }
+thiserror = "2"
+blake3 = "1"

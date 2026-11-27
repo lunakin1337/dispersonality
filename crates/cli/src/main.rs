@@ -1,0 +1,168 @@
+//! `dispersonality analyze <result.json> [--window-days N] [--db PATH]`
+//! `dispersonality login [--session PATH]`  — с фича-флагом `live-session`
+//! `dispersonality watch [--session PATH]`  — с фича-флагом `live-session`
+
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+dispersonality — анализ собственного экспорта Telegram Desktop
+
+Использование:
+  dispersonality analyze <result.json> [--window-days N] [--db PATH]
+  dispersonality login [--session PATH]     (нужна сборка --features live-session)
+  dispersonality watch [--session PATH]     (нужна сборка --features live-session)
+
+  --window-days N   длина окна агрегации в днях (по умолчанию 7)
+  --db PATH         путь к SQLite-файлу; без флага окна не сохраняются
+  --session PATH    файл сессии grammers (по умолчанию dispersonality.session)
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("ошибка: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<ExitCode, String> {
+    match args.first().map(String::as_str) {
+        Some("analyze") => analyze(&args[1..]),
+        Some(cmd @ ("login" | "watch" | "probe")) => live(cmd, &args[1..]),
+        Some("-h") | Some("--help") | None => {
+            print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(other) => Err(format!("неизвестная команда `{other}`\n\n{USAGE}")),
+    }
+}
+
+fn analyze(args: &[String]) -> Result<ExitCode, String> {
+    let mut path = None;
+    let mut window_days = 7u32;
+    let mut db = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--window-days" => {
+                let value = it.next().ok_or("--window-days требует число")?;
+                window_days = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("--window-days: не число `{value}`"))?
+                    .max(1);
+            }
+            "--db" => {
+                db = Some(it.next().ok_or("--db требует путь")?.clone());
+            }
+            other => {
+                if path.replace(other.to_string()).is_some() {
+                    return Err("указано больше одного файла экспорта".to_string());
+                }
+            }
+        }
+    }
+    let path = path.ok_or("не указан файл экспорта")?;
+    let json = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let report = cli::analyze(&json, window_days, db.as_deref()).map_err(|e| e.to_string())?;
+
+    println!("чатов: {}", report.chats);
+    println!("сообщений: {}", report.messages);
+    println!("окон по {window_days} дн.: {}", report.windows);
+    if report.vector.is_empty() {
+        println!("вектор профиля: пусто (нет данных)");
+    } else {
+        let values: Vec<String> = report.vector.iter().map(|v| format!("{v:.3}")).collect();
+        println!("вектор профиля: [{}]", values.join(", "));
+    }
+    if db.is_some() {
+        println!("сохранено в SQLite");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(feature = "live-session")]
+fn session_path(args: &[String]) -> Result<String, String> {
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--session" {
+            return it
+                .next()
+                .cloned()
+                .ok_or_else(|| "--session требует путь".to_string());
+        }
+    }
+    Ok(default_session_path())
+}
+
+#[cfg(feature = "live-session")]
+fn default_session_path() -> String {
+    session::live::DEFAULT_SESSION_FILE.to_string()
+}
+
+#[cfg(feature = "live-session")]
+fn live(command: &str, args: &[String]) -> Result<ExitCode, String> {
+    use session::live::{LiveConfig, LiveSession};
+
+    let path = session_path(args)?;
+    let config = if command == "probe" {
+        let api_id =
+            std::env::var("TELEGRAM_API_ID").map_err(|_| "нет TELEGRAM_API_ID".to_string())?;
+        LiveConfig::api_only(&api_id, &path).map_err(|e| e.to_string())?
+    } else {
+        LiveConfig::from_env(&path).map_err(|e| e.to_string())?
+    };
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+
+    runtime.block_on(async move {
+        let mut live = LiveSession::open(&config)
+            .await
+            .map_err(|e| e.to_string())?;
+        match command {
+            "probe" => {
+                let dc = live.nearest_dc().await.map_err(|e| e.to_string())?;
+                println!("соединение с Telegram установлено — {dc}");
+                Ok(ExitCode::SUCCESS)
+            }
+            "login" => {
+                if live.is_authorized().await.map_err(|e| e.to_string())? {
+                    println!("сессия уже авторизована: {path}");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                live.ensure_login(|| {
+                    eprint!("код из Telegram: ");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line).ok()?;
+                    Some(line)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                println!("вход выполнен, сессия сохранена: {path}");
+                Ok(ExitCode::SUCCESS)
+            }
+            _ => {
+                let mut stream = live.stream().await.map_err(|e| e.to_string())?;
+                println!("слушаю обновления (Ctrl+C — выход)");
+                loop {
+                    match LiveSession::next_event(&mut stream).await {
+                        Ok(Some(ev)) => println!(
+                            "чат {} · автор {} · {} симв. · {}",
+                            ev.chat_id_hash, ev.author_id_hash, ev.length_chars, ev.timestamp
+                        ),
+                        Ok(None) => continue,
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(not(feature = "live-session"))]
+fn live(command: &str, _args: &[String]) -> Result<ExitCode, String> {
+    Err(format!(
+        "команда `{command}` доступна только в сборке с флагом:\n  cargo run -p cli --features live-session -- {command}"
+    ))
+}

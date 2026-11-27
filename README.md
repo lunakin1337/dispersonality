@@ -1,3 +1,70 @@
-# My workspace
+# Dispersonality
 
-Built with ML AI Code.
+Кастомный Telegram-клиент на Rust со встроенным on-device анализом личности: стилометрия, поведенческие и семантические сигналы превращаются в вектор профиля. Сообщения никогда не покидают устройство.
+
+Концепт: [decks/dispersonality-concept.deck.json](decks/dispersonality-concept.deck.json) (PDF: `decks/dispersonality-concept.pdf`).
+
+## Статус
+
+ADR приняты: хранилище — SQLite ([0002](docs/decisions/0002-hranenie-vektorov.md)), схема типов ([0003](docs/decisions/0003-shcema-profile-core.md)), UI — Kotlin + uniffi ([0004](docs/decisions/0004-ui-stack.md)), соответствие ToS — альфа от экспорта, live-сессия за флагом ([0005](docs/decisions/0005-tos-compliance.md)), статистика текста в событии — схема v2 ([0006](docs/decisions/0006-textstats-schema-v2.md)).
+
+Работает первый сквозной срез: экспорт Telegram Desktop → `MessageEvent` → окна → признаки → SQLite → вектор профиля (`crates/cli`). Живая сессия grammers подключена за фича-флагом `live-session` (ADR 0005).
+
+Секреты — только из Vault/окружения: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_PHONE`.
+
+## Структура репозитория
+
+```
+dispersonality/
+├── crates/
+│   ├── profile-core/   схема данных: MessageEvent, StyleFeatures, ProfileSnapshot. Источник истины для всех крейтов
+│   ├── session/        grammers (Codeberg): авторизация, фоновая сессия, поток обновлений, реконнект
+│   ├── features/       извлечение признаков: стилометрия, поведение, эмбеддинги. Чистые функции без сети и I/O
+│   ├── profile/        хранилище временных рядов векторов (SQLite, ADR 0002), агрегация окон
+│   ├── analysis/       потребители профиля: дашборд, детектор дрейфа, черновики ответов
+│   └── matching/       приватный матчинг: шум (DP), бакетирование, протокол клиента
+├── app/                Android-обёртка: Kotlin + uniffi (ADR 0004), сервис фона, UI
+├── docs/
+│   ├── skills/         инструкции по агентам: что читать и что делать
+│   └── decisions/      ADR: принятые решения и их причина
+├── decks/              концепт-документ в формате слайдов
+├── exports/            собранные PDF
+└── AGENTS.md           правила работы в репозитории
+```
+
+## Правила папок
+
+- **crates/profile-core** — единственное место, где меняются типы между крейтами. Меняет только Агент 0; остальные предлагают правку, а не редактируют напрямую.
+- **crates/session** — единственный крейт, который видит сеть и сырой текст. Всё, что уходит из него дальше, — структуры без содержимого сообщений.
+- **crates/features** — без сети, без базы, без `tokio`. Вход и выход — структуры, тестируется на фикстурах.
+- **crates/profile, crates/analysis** — работают против моков сессии, пока интеграция не собрана.
+- **crates/matching** — не начинается, пока не готовы альфа-признаки; интерфейс проектируется заранее.
+- **app** — владеет жизненным циклом Android-сервиса; логику не дублирует, зовёт крейты.
+- **docs/skills** — по одному файлу на агента: ссылки на открытые репозитории и конкретные паттерны.
+
+## Сборка и проверки
+
+Каркас воркспейса создан (M0): `profile-core` — схема из ADR 0003/0006, `features` — стилометрия и поведение, `session` — граница приватности, мок и парсер экспорта, `profile` — SQLite-хранилище (ADR 0002), `analysis` — вектор профиля, `matching` — заглушка, `cli` — сквозной прогон. Команды:
+
+```bash
+cargo test --workspace     # тесты всех крейтов
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --check
+cargo run -p cli -- analyze result.json --window-days 7 --db store.db
+cargo run -p cli --features live-session -- login   # вход на запасном аккаунте
+cargo run -p cli --features live-session -- watch   # поток обновлений
+TELEGRAM_API_ID=... cargo run -p cli --features live-session -- probe  # проверка сети до Telegram
+```
+
+## Roadmap
+
+Альфа-минимум на десктопе (4 недели, от экспорта):
+
+1. Неделя 1: воркспейс + `profile-core` + `ExportSource` (Telegram Desktop JSON) + стилометрия + хранилище.
+2. Неделя 2: конвейер «экспорт → вектор → хранилище», поведенческие признаки, дашборд на хосте.
+3. Неделя 3: бенчмарк профиля, opt-out per-chat, прототип `grammers`-сессии на запасном аккаунте.
+4. Неделя 4: черновики за флагом, Android-сервис фона, alpha-APK.
+
+Полный план с вехами M0–M4 (до 14 недель, живая сессия, ONNX) — в концепт-деке; он расширяет альфа-минимум, а не заменяет его.
+
+Семантика (эмбеддинги), черновики на LLM и матчинг — после альфы.

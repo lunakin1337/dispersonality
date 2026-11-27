@@ -1,0 +1,20 @@
+[package]
+name = "session"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# ADR 0005: живая сессия выключена по умолчанию и включается флагом.
+live-session = ["dep:grammers-client", "dep:grammers-session", "dep:tokio"]
+
+[dependencies]
+profile-core = { path = "../profile-core" }
+blake3 = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# ADR 0001: grammers из Codeberg, пин на конкретную ревизию.
+grammers-client = { git = "https://codeberg.org/Lonami/grammers", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd", optional = true }
+# Клиент тянет session без дефолтных фич; включаем sqlite-storage явно.
+grammers-session = { git = "https://codeberg.org/Lonami/grammers", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd", default-features = false, features = ["sqlite-storage"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util"], optional = true }
