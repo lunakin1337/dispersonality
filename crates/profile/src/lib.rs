@@ -85,7 +85,7 @@ impl FeatureStore {
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(chat_id_hash, window_start, window_end)
              DO UPDATE SET json = excluded.json",
-            rusqlite::params![f.schema_version, f.chat_id_hash, f.window.0, f.window.1, json],
+            rusqlite::params![f.schema_version, f.chat_id_hash as i64, f.window.0, f.window.1, json],
         )?;
         Ok(())
     }
@@ -108,8 +108,7 @@ impl FeatureStore {
         let rows = stmt.query_map(
             rusqlite::params![chat_id_hash as i64, start, end],
             |row| row.get::<_, String>(0),
-        )?;
-        let mut out = Vec::new();
+        )?;        let mut out = Vec::new();
         for row in rows {
             let f: WindowFeatures = serde_json::from_str(&row?)?;
             out.push(f.validate()?);

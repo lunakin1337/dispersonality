@@ -23,18 +23,25 @@ pub struct Report {
 }
 
 /// Разбор экспорта и нарезка на окна по `window_days` дней на чат.
+/// `time_offset_hours` — смещение локального времени от UTC для признака
+/// «ночь» (3 — MSK).
 pub fn build_windows(
     json: &str,
     window_days: u32,
+    time_offset_hours: i32,
 ) -> Result<(usize, usize, Vec<WindowFeatures>), CliError> {
     let events = session::export::parse_export(json)?;
     let chats: HashSet<u64> = events.iter().map(|e| e.chat_id_hash).collect();
     let messages = events.len();
-    let windows = windows_from_events(&events, window_days.max(1));
+    let windows = windows_from_events(&events, window_days.max(1), time_offset_hours);
     Ok((chats.len(), messages, windows))
 }
 
-fn windows_from_events(events: &[MessageEvent], window_days: u32) -> Vec<WindowFeatures> {
+fn windows_from_events(
+    events: &[MessageEvent],
+    window_days: u32,
+    time_offset_hours: i32,
+) -> Vec<WindowFeatures> {
     let secs = i64::from(window_days) * 86_400;
     let mut per_chat: BTreeMap<u64, Vec<&MessageEvent>> = BTreeMap::new();
     for e in events {
@@ -52,7 +59,9 @@ fn windows_from_events(events: &[MessageEvent], window_days: u32) -> Vec<WindowF
         }
         for (index, group) in buckets {
             let start = first.timestamp + index * secs;
-            let mut f = features::window_features(&group);
+            let chat_hash = group[0].chat_id_hash;
+            let mut f = features::window_features(&group, secs, time_offset_hours);
+            f.chat_id_hash = chat_hash;
             f.window = (start, start + secs);
             out.push(f);
         }
@@ -61,8 +70,24 @@ fn windows_from_events(events: &[MessageEvent], window_days: u32) -> Vec<WindowF
 }
 
 /// Полный прогон: окна, агрегат, при необходимости запись в SQLite.
-pub fn analyze(json: &str, window_days: u32, db: Option<&str>) -> Result<Report, CliError> {
-    let (chats, messages, windows) = build_windows(json, window_days)?;
+/// `db`-запись требует, чтобы у каждого окна была личность (`chat_id_hash`),
+/// которую нарезка проставляет из хеша чата.
+pub fn analyze(
+    json: &str,
+    window_days: u32,
+    db: Option<&str>,
+) -> Result<Report, CliError> {
+    analyze_tz(json, window_days, db, 3)
+}
+
+/// То же с явным часовым поясом (смещение от UTC в часах).
+pub fn analyze_tz(
+    json: &str,
+    window_days: u32,
+    db: Option<&str>,
+    time_offset_hours: i32,
+) -> Result<Report, CliError> {
+    let (chats, messages, windows) = build_windows(json, window_days, time_offset_hours)?;
     if let Some(path) = db {
         let store = profile::FeatureStore::open(rusqlite::Connection::open(path)?)?;
         for w in &windows {
@@ -100,7 +125,7 @@ mod tests {
 
     #[test]
     fn counts_chats_and_messages() {
-        let (chats, messages, windows) = build_windows(EXPORT, 7).unwrap();
+        let (chats, messages, windows) = build_windows(EXPORT, 7, 3).unwrap();
         assert_eq!(chats, 2);
         assert_eq!(messages, 3);
         assert_eq!(windows.len(), 2);
@@ -108,16 +133,36 @@ mod tests {
 
     #[test]
     fn one_day_window_splits_messages() {
-        let (_, _, windows) = build_windows(EXPORT, 1).unwrap();
+        let (_, _, windows) = build_windows(EXPORT, 1, 3).unwrap();
         // чат 7: два сообщения в один день → 1 окно; чат 8 → 1 окно
         assert_eq!(windows.len(), 2);
     }
 
     #[test]
-    fn windows_carry_their_time_bounds() {
-        let (_, _, windows) = build_windows(EXPORT, 7).unwrap();
+    fn windows_carry_chat_identity_and_bounds() {
+        let (_, _, windows) = build_windows(EXPORT, 7, 3).unwrap();
         assert_eq!(windows[0].window.1 - windows[0].window.0, 7 * 86_400);
+        // личность окна = хеш чата; нулевой хеш хранилище отклоняет
+        assert!(windows.iter().all(|w| w.chat_id_hash != 0));
+        let hashes: HashSet<u64> = windows.iter().map(|w| w.chat_id_hash).collect();
+        assert_eq!(hashes.len(), 2);
         assert!(windows.iter().all(|w| w.schema_version >= 1));
+    }
+
+    #[test]
+    fn messages_per_day_uses_window_days_not_span() {
+        // Оба сообщения чата "7" в пределах часа; при окне 7 дней
+        // messages_per_day = 2/7, а не 2.
+        let (_, _, windows) = build_windows(EXPORT, 7, 3).unwrap();
+        let chat7 = windows
+            .iter()
+            .find(|w| w.chat_id_hash == session::hash_id("chat:7"))
+            .expect("окно чата 7");
+        assert!(
+            (chat7.behavior.messages_per_day - 2.0 / 7.0).abs() < 1e-9,
+            "got {}",
+            chat7.behavior.messages_per_day
+        );
     }
 
     #[test]
@@ -137,7 +182,10 @@ mod tests {
         assert_eq!(report.windows, 2);
         let conn = rusqlite::Connection::open(&path).unwrap();
         let store = profile::FeatureStore::open(conn).unwrap();
-        assert_eq!(store.range(0, i64::MAX).unwrap().len(), 2);
+        // окна читаются по личности чата; два чата — две отдельные группы
+        assert_eq!(store.chats().unwrap().len(), 2);
+        assert_eq!(store.range(session::hash_id("chat:7"), 0, i64::MAX).unwrap().len(), 1);
+        assert_eq!(store.range(session::hash_id("chat:8"), 0, i64::MAX).unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
