@@ -117,6 +117,41 @@ pub fn horizon_profiles(windows: &[WindowFeatures], end: i64) -> Vec<HorizonProf
         .collect()
 }
 
+/// Дневной ряд сообщений в день по окнам одного чата.
+///
+/// День без окна — это день без сообщений: в конвейере окно пишется только
+/// при наличии сообщений, поэтому пропуск заполняется нулём, а не
+/// интерполяцией. Разреженный ряд так не «схлопывается» и отпуск виден как
+/// провал, а не как выпавший кусок.
+pub fn daily_series(windows: &[WindowFeatures]) -> Vec<f64> {
+    let Some(first) = windows.iter().map(|w| w.window.0).min() else {
+        return Vec::new();
+    };
+    let last = windows.iter().map(|w| w.window.1).max().unwrap_or(first);
+    if last <= first {
+        return Vec::new();
+    }
+    let first_day = first.div_euclid(DAY_SECS);
+    let last_day = last.div_euclid(DAY_SECS);
+    let days = (last_day - first_day) as usize;
+    if days == 0 {
+        return Vec::new();
+    }
+    let mut series = vec![0.0f64; days];
+    for w in windows {
+        let (ws, we) = w.window;
+        if we <= ws {
+            continue;
+        }
+        let from = (ws.div_euclid(DAY_SECS) - first_day).max(0) as usize;
+        let to = ((we - 1).div_euclid(DAY_SECS) - first_day + 1).min(days as i64) as usize;
+        for value in series.iter_mut().take(to).skip(from) {
+            *value = w.behavior.messages_per_day;
+        }
+    }
+    series
+}
+
 /// Параметры детектора дрейфа.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DriftConfig {
@@ -139,10 +174,10 @@ impl Default for DriftConfig {
     }
 }
 
-/// Найденный сдвиг: последний блок против предыдущего.
+/// Найденный сдвиг: блок после точки смены против блока до неё.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DriftSignal {
-    /// Индекс первого дня последнего блока в переданном ряду.
+    /// Индекс первого дня блока после изменения в переданном ряду.
     pub day: usize,
     pub baseline: f64,
     pub recent: f64,
@@ -150,41 +185,62 @@ pub struct DriftSignal {
     pub score: f64,
 }
 
-/// Сравнение последнего блока с предыдущим, вдвое более длинным.
+/// Поиск точки смены режима: все разбиения ряда на два соседних блока по
+/// `window_days` дней, берётся самое заметное из подтверждённых.
 ///
-/// Ряд — значения по дням (например, сообщений в день). База вдвое длиннее
-/// последнего блока: отпуск в две недели занимает в ней лишь часть, поэтому
-/// возврат к обычному режиму не выглядит как всплеск. Ничего не копится
-/// между вызовами: результат зависит только от ряда и параметров.
+/// Сравнение только последних блоков пропускает сдвиг, случившийся раньше,
+/// поэтому сканируется весь ряд. Сдвиг засчитывается, только если новый
+/// уровень держится до конца ряда — отпуск в две недели не дотягивает ни до
+/// блока из 30 дней, ни до подтверждения хвостом. Ничего не копится между
+/// вызовами: результат зависит только от ряда и параметров.
 pub fn detect_drift(series: &[f64], cfg: &DriftConfig) -> Option<DriftSignal> {
     let n = cfg.window_days;
-    let baseline_len = 2 * n;
-    if n == 0 || series.len() < baseline_len + n {
+    if n == 0 || series.len() < 2 * n {
         return None;
     }
-    let recent = &series[series.len() - n..];
-    let baseline = &series[series.len() - baseline_len - n..series.len() - n];
-    let (mr, mb) = (mean(recent), mean(baseline));
-    let shift = mr - mb;
-    // Разброс внутри блоков: постоянный ряд даёт ноль, поэтому в знаменателе
-    // не меньше 1 — иначе любой шум объявлялся бы дрейфом.
-    let sd = pooled_sd(recent, mr, baseline, mb);
-    let score = shift / sd.max(1.0);
-    let relative = if mb.abs() > 1e-9 {
-        (shift / mb).abs()
-    } else {
-        shift.abs()
-    };
-    if score.abs() >= cfg.threshold && relative >= cfg.min_effect {
-        Some(DriftSignal {
-            day: series.len() - n,
-            baseline: mb,
-            recent: mr,
-            score,
-        })
-    } else {
-        None
+    let mut best: Option<DriftSignal> = None;
+    for split in n..=series.len() - n {
+        // База — до 60 дней перед точкой, но не длиннее самого начала ряда.
+        let baseline = &series[split.saturating_sub(2 * n)..split];
+        let recent = &series[split..split + n];
+        let (mr, mb) = (mean(recent), mean(baseline));
+        let shift = mr - mb;
+        // Разброс внутри блоков: постоянный ряд даёт ноль, поэтому в знаменателе
+        // не меньше 1 — иначе любой шум объявлялся бы дрейфом.
+        let sd = pooled_sd(recent, mr, baseline, mb);
+        let score = shift / sd.max(1.0);
+        let relative = if mb.abs() > 1e-9 {
+            (shift / mb).abs()
+        } else {
+            shift.abs()
+        };
+        if score.abs() < cfg.threshold || relative < cfg.min_effect {
+            continue;
+        }
+        // Сдвиг подтверждается только если режим держится до конца ряда:
+        // отпуск возвращается к прежнему уровню и тревоги не даёт.
+        let tail = mean(&series[series.len() - n..]);
+        let tail_shift = tail - mb;
+        let holds = tail_shift * shift > 0.0
+            && (if mb.abs() > 1e-9 {
+                (tail_shift / mb).abs()
+            } else {
+                tail_shift.abs()
+            }) >= cfg.min_effect;
+        if !holds {
+            continue;
+        }
+        let better = best.as_ref().is_none_or(|b| score.abs() > b.score.abs());
+        if better {
+            best = Some(DriftSignal {
+                day: split,
+                baseline: mb,
+                recent: mr,
+                score,
+            });
+        }
     }
+    best
 }
 
 fn mean(xs: &[f64]) -> f64 {
@@ -231,6 +287,31 @@ mod tests {
             window: span,
             ..window(mean_length, per_day)
         }
+    }
+
+    #[test]
+    fn daily_series_expands_windows_and_fills_gaps_with_zero() {
+        assert!(daily_series(&[]).is_empty());
+        let a = window_span((0, 2 * DAY_SECS), 10.0, 3.0);
+        assert_eq!(daily_series(&[a]), vec![3.0, 3.0]);
+        // провал в 4 дня между окнами — нули, а не выпавший кусок ряда
+        let a = window_span((0, DAY_SECS), 10.0, 4.0);
+        let b = window_span((5 * DAY_SECS, 6 * DAY_SECS), 10.0, 2.0);
+        assert_eq!(daily_series(&[a, b]), vec![4.0, 0.0, 0.0, 0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn daily_series_of_chat_with_vacation_then_return_is_not_drift() {
+        // Окно в день по 10 сообщений 60 дней, 14 дней тишины, снова 10.
+        let mut windows: Vec<WindowFeatures> = (0..60)
+            .map(|d| window_span((d * DAY_SECS, (d + 1) * DAY_SECS), 10.0, 10.0))
+            .collect();
+        windows
+            .extend((74..104).map(|d| window_span((d * DAY_SECS, (d + 1) * DAY_SECS), 10.0, 10.0)));
+        let series = daily_series(&windows);
+        assert_eq!(series.len(), 104);
+        assert!(series[61..74].iter().all(|v| *v == 0.0));
+        assert!(detect_drift(&series, &DriftConfig::default()).is_none());
     }
 
     #[test]
@@ -354,6 +435,18 @@ mod tests {
         assert!(detect_drift(&[10.0; 59], &DriftConfig::default()).is_none());
         assert!(detect_drift(&[10.0; 120], &DriftConfig::default()).is_none());
         assert!(detect_drift(&[], &DriftConfig::default()).is_none());
+    }
+
+    #[test]
+    fn temporary_spike_is_not_drift() {
+        // Месяц повышенной активности и возврат к прежнему уровню.
+        let mut series = vec![2.0; 60];
+        series.extend(std::iter::repeat_n(20.0, 30));
+        series.extend(std::iter::repeat_n(2.0, 30));
+        assert!(
+            detect_drift(&series, &DriftConfig::default()).is_none(),
+            "временный всплеск не должен объявляться спадом с 20 к 2"
+        );
     }
 
     #[test]

@@ -22,6 +22,44 @@ pub struct Report {
     pub vector: Vec<f64>,
     /// Профили за 7/30/90 дней, оканчивающиеся на последнем окне.
     pub horizons: Vec<analysis::HorizonProfile>,
+    /// Всё то же по отдельности на каждый чат: дрейф имеет смысл только
+    /// внутри одной личности, общий вектор его размывает.
+    pub per_chat: Vec<ChatReport>,
+}
+
+/// Профиль одного чата.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatReport {
+    pub chat_id_hash: u64,
+    pub windows: usize,
+    pub vector: Vec<f64>,
+    pub horizons: Vec<analysis::HorizonProfile>,
+    /// Сдвиг режима: последние 30 дней против предыдущих 60. `None` — данных
+    /// меньше трёх месяцев или режим стабилен.
+    pub drift: Option<analysis::DriftSignal>,
+}
+
+/// Отчёты по чатам, отсортированные по хешу личности.
+pub fn chat_reports(windows: &[WindowFeatures]) -> Vec<ChatReport> {
+    let mut per_chat: BTreeMap<u64, Vec<&WindowFeatures>> = BTreeMap::new();
+    for w in windows {
+        per_chat.entry(w.chat_id_hash).or_default().push(w);
+    }
+    per_chat
+        .into_iter()
+        .map(|(chat_id_hash, ws)| {
+            let owned: Vec<WindowFeatures> = ws.into_iter().cloned().collect();
+            let end = owned.iter().map(|w| w.window.1).max().unwrap_or(0);
+            let series = analysis::daily_series(&owned);
+            ChatReport {
+                chat_id_hash,
+                windows: owned.len(),
+                vector: analysis::aggregate(&owned).values,
+                horizons: analysis::horizon_profiles(&owned, end),
+                drift: analysis::detect_drift(&series, &analysis::DriftConfig::default()),
+            }
+        })
+        .collect()
 }
 
 /// Разбор экспорта и нарезка на окна по `window_days` дней на чат.
@@ -97,12 +135,14 @@ pub fn analyze_tz(
     // назад от него, а не от «сейчас», чтобы прогон был воспроизводим.
     let end = windows.iter().map(|w| w.window.1).max().unwrap_or(0);
     let horizons = analysis::horizon_profiles(&windows, end);
+    let per_chat = chat_reports(&windows);
     Ok(Report {
         chats,
         messages,
         windows: windows.len(),
         vector,
         horizons,
+        per_chat,
     })
 }
 
@@ -190,6 +230,83 @@ mod tests {
         // в квартал попадают оба окна
         assert_eq!(report.horizons[2].windows, 2);
         assert!(!report.horizons[0].vector.is_empty());
+    }
+
+    #[test]
+    fn per_chat_reports_keep_chats_apart() {
+        let report = analyze(EXPORT, 7, None).unwrap();
+        assert_eq!(report.per_chat.len(), 2);
+        assert!(report.per_chat.iter().all(|c| c.windows == 1));
+        // один чат, одно окно — трёх месяцев нет, дрейфа быть не может
+        assert!(report.per_chat.iter().all(|c| c.drift.is_none()));
+    }
+
+    fn long_export(days: usize, early_per_day: usize, late_per_day: usize) -> String {
+        let base = 1_700_000_000i64;
+        let mut messages = Vec::new();
+        for day in 0..days {
+            let per_day = if day < 60 {
+                early_per_day
+            } else {
+                late_per_day
+            };
+            for k in 0..per_day {
+                let ts = base + day as i64 * 86_400 + k as i64 * 1_800;
+                messages.push(format!(
+                    r#"{{"id": {}, "type": "message", "date_unixtime": "{}", "from_id": "user1", "text": "сообщение {}"}}"#,
+                    messages.len() + 1,
+                    ts,
+                    messages.len() + 1
+                ));
+            }
+        }
+        format!(
+            r#"{{"chats": {{"list": [{{"id": 9, "type": "personal_chat", "messages": [{}]}}]}}}}"#,
+            messages.join(",")
+        )
+    }
+
+    #[test]
+    fn per_chat_report_detects_sustained_drop() {
+        let json = long_export(120, 6, 2);
+        let report = analyze(&json, 7, None).unwrap();
+        assert_eq!(report.per_chat.len(), 1);
+        let chat = &report.per_chat[0];
+        let drift = chat.drift.as_ref().expect("длительный спад — дрейф");
+        assert!(drift.recent < drift.baseline, "{:?}", drift);
+    }
+
+    #[test]
+    fn per_chat_report_ignores_two_week_vacation() {
+        // 60 дней по 4, 14 дней тишины, 30 дней снова по 4.
+        let mut messages = Vec::new();
+        let base = 1_700_000_000i64;
+        let push_day = |day: i64, per_day: usize, messages: &mut Vec<String>| {
+            for k in 0..per_day {
+                let ts = base + day * 86_400 + k as i64 * 1_800;
+                messages.push(format!(
+                    r#"{{"id": {}, "type": "message", "date_unixtime": "{}", "from_id": "user1", "text": "сообщение"}}"#,
+                    messages.len() + 1,
+                    ts
+                ));
+            }
+        };
+        for day in 0..60 {
+            push_day(day, 4, &mut messages);
+        }
+        for day in 74..104 {
+            push_day(day, 4, &mut messages);
+        }
+        let json = format!(
+            r#"{{"chats": {{"list": [{{"id": 9, "type": "personal_chat", "messages": [{}]}}]}}}}"#,
+            messages.join(",")
+        );
+        let report = analyze(&json, 7, None).unwrap();
+        assert!(
+            report.per_chat[0].drift.is_none(),
+            "отпуск не должен быть дрейфом: {:?}",
+            report.per_chat[0].drift
+        );
     }
 
     #[test]

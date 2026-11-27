@@ -90,6 +90,33 @@ fn analyze(args: &[String]) -> Result<ExitCode, String> {
             );
         }
     }
+    if report.per_chat.len() > 1 {
+        println!("по чатам:");
+        for chat in &report.per_chat {
+            let vector: Vec<String> = chat.vector.iter().map(|v| format!("{v:.3}")).collect();
+            println!(
+                "  чат {:016x}: окон {}, вектор [{}]",
+                chat.chat_id_hash,
+                chat.windows,
+                vector.join(", ")
+            );
+            for h in &chat.horizons {
+                if h.vector.is_empty() {
+                    continue;
+                }
+                let values: Vec<String> =
+                    h.vector.values.iter().map(|v| format!("{v:.3}")).collect();
+                println!("    за {} дн.: [{}]", h.days, values.join(", "));
+            }
+            match &chat.drift {
+                Some(s) => println!(
+                    "    дрейф: {:.2} -> {:.2} в день (балл {:.2})",
+                    s.baseline, s.recent, s.score
+                ),
+                None => println!("    дрейф: нет (данных меньше трёх месяцев или режим стабилен)"),
+            }
+        }
+    }
     if db.is_some() {
         println!("сохранено в SQLite");
     }
