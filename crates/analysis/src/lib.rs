@@ -1,17 +1,37 @@
-//! Вектор профиля и агрегация окон (Агент 2).
+//! Вектор профиля, агрегация окон 7/30/90 и детектор дрейфа (Агент 2).
 //! Эмбеддинги и ONNX — после альфы (ADR 0005: без обучения моделей).
+//!
+//! Агрегация — чистые функции над срезом снапшотов: ни БД, ни сети, ни
+//! текущего времени. Момент наблюдения (`end`) передаётся аргументом,
+//! чтобы тест мог зафиксировать границы.
 
 use profile_core::WindowFeatures;
 
 /// Порядок компонент вектора фиксирован и версионируется вместе со схемой.
 pub const VECTOR_LEN: usize = 4;
 
+/// Сутки в секундах: окна хранят границы в секундах.
+pub const DAY_SECS: i64 = 86_400;
+
+/// Горизонты агрегации (бриф Агента 2): неделя, месяц, квартал.
+pub const HORIZONS_DAYS: [i64; 3] = [7, 30, 90];
+
 /// Готовый вектор профиля: единственное, что уходит наружу анализа.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProfileVector {
     pub values: Vec<f64>,
 }
 
-/// Покомпонентное среднее по окнам; на пустом входе — пустой вектор.
+impl ProfileVector {
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// Покомпонентное среднее по окнам без весов; на пустом входе — пустой вектор.
+/// Оставлено для совместимости: у окон разной длины среднее без весов
+/// смещено в сторону коротких окон, для горизонтов используйте
+/// [`profile_for_period`].
 pub fn aggregate(windows: &[WindowFeatures]) -> ProfileVector {
     if windows.is_empty() {
         return ProfileVector { values: Vec::new() };
@@ -27,6 +47,164 @@ pub fn aggregate(windows: &[WindowFeatures]) -> ProfileVector {
     ProfileVector {
         values: sums.iter().map(|s| s / n).collect(),
     }
+}
+
+/// Профиль за период `[start, end)`.
+///
+/// Каждое окно входит вклад пропорционально своему перекрытию с периодом:
+/// окно, попавшее в период наполовину, весит половину. Так разреженный ряд
+/// (окна не идут подряд) не искажает среднее, а хвост периода не считается
+/// по целому окну, вышедшему за границу. Окно нулевой длины весит ноль;
+/// если суммарный вес нулевой, вектор пустой — «данных нет», а не нули.
+pub fn profile_for_period(windows: &[WindowFeatures], start: i64, end: i64) -> ProfileVector {
+    if end <= start {
+        return ProfileVector { values: Vec::new() };
+    }
+    let mut sums = [0.0f64; VECTOR_LEN];
+    let mut weight_total = 0.0f64;
+    for w in windows {
+        let (ws, we) = w.window;
+        let overlap = we.min(end) - ws.max(start);
+        if overlap <= 0 {
+            continue;
+        }
+        let weight = overlap as f64;
+        weight_total += weight;
+        sums[0] += w.style.mean_length * weight;
+        sums[1] += w.style.length_var * weight;
+        sums[2] += w.behavior.messages_per_day * weight;
+        sums[3] += w.behavior.night_share * weight;
+    }
+    if weight_total <= 0.0 {
+        return ProfileVector { values: Vec::new() };
+    }
+    ProfileVector {
+        values: sums.iter().map(|s| s / weight_total).collect(),
+    }
+}
+
+/// Профиль за один горизонт в днях, оканчивающийся в `end`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HorizonProfile {
+    pub days: i64,
+    /// Границы периода `[start, end)`, секунды с эпохи UTC.
+    pub period: (i64, i64),
+    /// Окон, перекрывающихся с периодом.
+    pub windows: usize,
+    /// Пустой вектор — за период нет данных.
+    pub vector: ProfileVector,
+}
+
+/// Профили за 7, 30 и 90 дней, оканчивающиеся в `end`.
+///
+/// Окна, вышедшие за `end`, обрезаются: будущее в прошлый период не входит.
+pub fn horizon_profiles(windows: &[WindowFeatures], end: i64) -> Vec<HorizonProfile> {
+    HORIZONS_DAYS
+        .iter()
+        .map(|&days| {
+            let start = end - days * DAY_SECS;
+            let used = windows
+                .iter()
+                .filter(|w| w.window.1.min(end) - w.window.0.max(start) > 0)
+                .count();
+            HorizonProfile {
+                days,
+                period: (start, end),
+                windows: used,
+                vector: profile_for_period(windows, start, end),
+            }
+        })
+        .collect()
+}
+
+/// Параметры детектора дрейфа.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DriftConfig {
+    /// Длина сравниваемого блока в точках (днях). Не меньше 30: отпуск
+    /// длиной в две недели — не дрейф (бриф Агента 2).
+    pub window_days: usize,
+    /// Порог стандартизованной разницы средних.
+    pub threshold: f64,
+    /// Минимальный относительный сдвиг: доля от среднего базового блока.
+    pub min_effect: f64,
+}
+
+impl Default for DriftConfig {
+    fn default() -> Self {
+        Self {
+            window_days: 30,
+            threshold: 1.5,
+            min_effect: 0.25,
+        }
+    }
+}
+
+/// Найденный сдвиг: последний блок против предыдущего.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DriftSignal {
+    /// Индекс первого дня последнего блока в переданном ряду.
+    pub day: usize,
+    pub baseline: f64,
+    pub recent: f64,
+    /// `(recent - baseline) / (доля разброса, не меньше 1)`.
+    pub score: f64,
+}
+
+/// Сравнение последнего блока с предыдущим, вдвое более длинным.
+///
+/// Ряд — значения по дням (например, сообщений в день). База вдвое длиннее
+/// последнего блока: отпуск в две недели занимает в ней лишь часть, поэтому
+/// возврат к обычному режиму не выглядит как всплеск. Ничего не копится
+/// между вызовами: результат зависит только от ряда и параметров.
+pub fn detect_drift(series: &[f64], cfg: &DriftConfig) -> Option<DriftSignal> {
+    let n = cfg.window_days;
+    let baseline_len = 2 * n;
+    if n == 0 || series.len() < baseline_len + n {
+        return None;
+    }
+    let recent = &series[series.len() - n..];
+    let baseline = &series[series.len() - baseline_len - n..series.len() - n];
+    let (mr, mb) = (mean(recent), mean(baseline));
+    let shift = mr - mb;
+    // Разброс внутри блоков: постоянный ряд даёт ноль, поэтому в знаменателе
+    // не меньше 1 — иначе любой шум объявлялся бы дрейфом.
+    let sd = pooled_sd(recent, mr, baseline, mb);
+    let score = shift / sd.max(1.0);
+    let relative = if mb.abs() > 1e-9 {
+        (shift / mb).abs()
+    } else {
+        shift.abs()
+    };
+    if score.abs() >= cfg.threshold && relative >= cfg.min_effect {
+        Some(DriftSignal {
+            day: series.len() - n,
+            baseline: mb,
+            recent: mr,
+            score,
+        })
+    } else {
+        None
+    }
+}
+
+fn mean(xs: &[f64]) -> f64 {
+    if xs.is_empty() {
+        return 0.0;
+    }
+    xs.iter().sum::<f64>() / xs.len() as f64
+}
+
+/// Объединённое стандартное отклонение двух блоков; шум не меньше 1.0,
+/// чтобы округления не превращали постоянный ряд в дрейф.
+fn pooled_sd(a: &[f64], ma: f64, b: &[f64], mb: f64) -> f64 {
+    let var = |xs: &[f64], m: f64| {
+        if xs.len() < 2 {
+            0.0
+        } else {
+            xs.iter().map(|x| (x - m).powi(2)).sum::<f64>() / xs.len() as f64
+        }
+    };
+    ((var(a, ma) + var(b, mb)) / 2.0).sqrt()
 }
 
 #[cfg(test)]
@@ -48,9 +226,17 @@ mod tests {
         }
     }
 
+    fn window_span(span: (i64, i64), mean_length: f64, per_day: f64) -> WindowFeatures {
+        WindowFeatures {
+            window: span,
+            ..window(mean_length, per_day)
+        }
+    }
+
     #[test]
     fn empty_windows_give_empty_vector() {
         assert!(aggregate(&[]).values.is_empty());
+        assert!(profile_for_period(&[], 0, DAY_SECS).is_empty());
     }
 
     #[test]
@@ -68,5 +254,113 @@ mod tests {
         let v = aggregate(&[window(7.5, 1.5)]).values;
         assert!((v[0] - 7.5).abs() < 1e-9);
         assert!((v[2] - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn period_weights_windows_by_overlap() {
+        // Окно 7 дней и окно 1 день, период 8 дней: вклад 7:1, а не 1:1.
+        let w7 = window_span((0, 7 * DAY_SECS), 10.0, 2.0);
+        let w1 = window_span((7 * DAY_SECS, 8 * DAY_SECS), 80.0, 12.0);
+        let v = profile_for_period(&[w7, w1], 0, 8 * DAY_SECS).values;
+        let expect_len = (10.0 * 7.0 + 80.0 * 1.0) / 8.0;
+        let expect_day = (2.0 * 7.0 + 12.0 * 1.0) / 8.0;
+        assert!((v[0] - expect_len).abs() < 1e-9, "mean_length: {}", v[0]);
+        assert!((v[2] - expect_day).abs() < 1e-9, "per_day: {}", v[2]);
+    }
+
+    #[test]
+    fn period_clips_window_at_its_bounds() {
+        // Окно выходит за конец периода: считается только перекрытие.
+        let w = window_span((0, 10 * DAY_SECS), 10.0, 2.0);
+        let v = profile_for_period(std::slice::from_ref(&w), 0, 4 * DAY_SECS).values;
+        assert!((v[0] - 10.0).abs() < 1e-9);
+        // окно целиком за периодом не даёт данных
+        assert!(profile_for_period(&[w], 20 * DAY_SECS, 30 * DAY_SECS).is_empty());
+    }
+
+    #[test]
+    fn zero_length_window_has_no_weight() {
+        let w = window_span((5 * DAY_SECS, 5 * DAY_SECS), 10.0, 2.0);
+        assert!(profile_for_period(&[w], 0, 10 * DAY_SECS).is_empty());
+    }
+
+    #[test]
+    fn horizons_end_at_given_moment_with_fixed_periods() {
+        let w = window_span((0, 100 * DAY_SECS), 10.0, 2.0);
+        let hs = horizon_profiles(&[w], 100 * DAY_SECS);
+        assert_eq!(hs.len(), 3);
+        let days: Vec<i64> = hs.iter().map(|h| h.days).collect();
+        assert_eq!(days, HORIZONS_DAYS.to_vec());
+        assert_eq!(hs[0].period, (93 * DAY_SECS, 100 * DAY_SECS));
+        assert_eq!(hs[2].period, (10 * DAY_SECS, 100 * DAY_SECS));
+        assert!(hs.iter().all(|h| h.windows == 1));
+    }
+
+    #[test]
+    fn horizons_ignore_windows_after_end() {
+        let past = window_span((0, 7 * DAY_SECS), 5.0, 1.0);
+        let future = window_span((100 * DAY_SECS, 107 * DAY_SECS), 500.0, 100.0);
+        let hs = horizon_profiles(&[past, future], 7 * DAY_SECS);
+        for h in &hs {
+            assert!(
+                (h.vector.values[0] - 5.0).abs() < 1e-9,
+                "{}",
+                h.vector.values[0]
+            );
+            assert!((h.vector.values[2] - 1.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn sparse_series_stays_empty_on_long_horizons() {
+        // Разреженный ряд: данные только за первые сутки, дальше 89 дней тишины.
+        let w = window_span((0, DAY_SECS), 42.0, 8.0);
+        let hs = horizon_profiles(&[w], 90 * DAY_SECS);
+        // 7 дней назад окна уже нет — пусто, а не ноль.
+        assert!(hs[0].vector.is_empty());
+        assert_eq!(hs[0].windows, 0);
+        // 90 дней покрывают окно, но среднее не «размазано»: оно считается
+        // по перекрытию 1 суток и равно значению окна.
+        assert_eq!(hs[2].windows, 1);
+        assert!((hs[2].vector.values[0] - 42.0).abs() < 1e-9);
+        assert!((hs[2].vector.values[2] - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn vacation_is_not_drift() {
+        // 60 дней норма, 14 дней отпуска (почти тишина), потом снова норма.
+        let mut series = vec![10.0; 60];
+        series.extend(std::iter::repeat_n(0.2, 14));
+        series.extend(std::iter::repeat_n(10.0, 30));
+        assert!(
+            detect_drift(&series, &DriftConfig::default()).is_none(),
+            "отпуск не должен объявляться дрейфом"
+        );
+    }
+
+    #[test]
+    fn permanent_drop_is_drift() {
+        let mut series = vec![10.0; 60];
+        series.extend(std::iter::repeat_n(2.0, 30));
+        let signal = detect_drift(&series, &DriftConfig::default()).expect("дрейф");
+        assert_eq!(signal.day, 60);
+        assert!((signal.baseline - 10.0).abs() < 1e-9);
+        assert!((signal.recent - 2.0).abs() < 1e-9);
+        assert!(signal.score < 0.0);
+    }
+
+    #[test]
+    fn short_and_constant_series_have_no_drift() {
+        assert!(detect_drift(&[10.0; 59], &DriftConfig::default()).is_none());
+        assert!(detect_drift(&[10.0; 120], &DriftConfig::default()).is_none());
+        assert!(detect_drift(&[], &DriftConfig::default()).is_none());
+    }
+
+    #[test]
+    fn drift_needs_both_score_and_effect_size() {
+        // Шум есть, но сдвиг мелкий: 1.0 -> 1.05 — не дрейф при min_effect 0.25.
+        let mut series = vec![1.0; 60];
+        series.extend(std::iter::repeat_n(1.05, 30));
+        assert!(detect_drift(&series, &DriftConfig::default()).is_none());
     }
 }

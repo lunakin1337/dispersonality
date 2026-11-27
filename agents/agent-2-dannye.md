@@ -35,13 +35,14 @@
 
 ## Текущее состояние кода
 
-- `crates/profile`: `FeatureStore` на SQLite (`window_features`: `schema_version`, `window_start`, `window_end`, `json`; PK по окну), `put` с upsert, `range(start, end)` — полуинтервал, читает JSON и валидирует `schema_version`. Ошибки типизированы: `Sqlite`, `Json`, `Schema`. 3 теста.
-- `crates/analysis`: `ProfileVector`, `VECTOR_LEN = 4` и `aggregate()` — покомпонентное среднее (mean_length, length_var, messages_per_day, night_share); пустой вход даёт пустой вектор. 3 теста.
-- Дашборда и детектора дрейфа нет.
+- `crates/profile`: `FeatureStore` на SQLite (`window_features`: `schema_version`, `window_start`, `window_end`, `json`; PK по окну), `put` с upsert, `range(chat_id_hash, start, end)` — полуинтервал по одному чату, `chats()` — список личностей с окнами. Ошибки типизированы: `Sqlite`, `Json`, `Schema`. 7 тестов.
+- `crates/analysis`: `ProfileVector`, `VECTOR_LEN = 4`; `aggregate()` — покомпонентное среднее без весов; `profile_for_period(windows, start, end)` — среднее с весами по перекрытию окна с периодом (окно нулевой длины весит ноль, пустой период даёт пустой вектор); `horizon_profiles(windows, end)` — профили за 7/30/90 дней от `end` (окна после `end` обрезаются); `detect_drift(series, cfg)` — последний блок 30 дней против предыдущих 60, порог по z-подобному баллу и относительному сдвигу. 13 тестов, включая разреженный ряд и синтетический «отпуск».
+- CLI `analyze` печатает три горизонта после общего вектора.
+- Дашборда нет; детектор дрейфа не подключён к интерфейсу (нет отчёта по отдельному чату — `analyze` смешивает чаты, а дрейф имеет смысл только внутри личности).
 
 ## Первый шаг
 
-Агрегация окон 7/30/90 дней над `range()` (чистая функция, тест на разреженные окна), затем ADWIN-подобный детектор дрейфа с окном 30 дней на синтетическом ряду «отпуск».
+Сделано. Дальше — отчёт по отдельному чату (`FeatureStore::chats()` + `range()` на личность), поверх него подключить `detect_drift` к дневному ряду, затем дашборд.
 
 ## Оговорка по публикации
 
@@ -50,3 +51,7 @@
 ## Статус: хранилище готово к v3 (2026-11-27)
 
 `profile`: PK `(chat_id_hash, window_start, window_end)`, миграция по `PRAGMA user_version` (0→1, v2-строки не переносятся), отказ `chat_id_hash = 0`, `range()` по личности чата (коммит `5b6ce8a`). `cli` проставляет личность окна при нарезке и пишет через `FeatureStore` (`cd20996`). Этапы 3–4 из ADR 0008 закрыты — дальше агрегация 7/30/90 поверх `range()`.
+
+## Статус: агрегация 7/30/90 и детектор дрейфа (2026-11-27)
+
+`analysis`: `profile_for_period` и `horizon_profiles` готовы, веса по перекрытию окна с периодом (ADR-решения не потребовалось: тип `WindowFeatures` не менялся). `detect_drift` реализован и покрыт тестами, но к интерфейсу не подключён — сначала отчёт по отдельному чату. CLI `analyze` печатает горизонты. Проверки: `cargo test -p analysis` 13/13, `-p cli` 7/7, `cargo test --workspace --lib` 62/62, fmt и clippy чистые.

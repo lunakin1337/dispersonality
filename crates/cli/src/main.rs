@@ -77,6 +77,19 @@ fn analyze(args: &[String]) -> Result<ExitCode, String> {
         let values: Vec<String> = report.vector.iter().map(|v| format!("{v:.3}")).collect();
         println!("вектор профиля: [{}]", values.join(", "));
     }
+    for h in &report.horizons {
+        if h.vector.is_empty() {
+            println!("за {} дн.: нет данных", h.days);
+        } else {
+            let values: Vec<String> = h.vector.values.iter().map(|v| format!("{v:.3}")).collect();
+            println!(
+                "за {} дн.: [{}] (окон: {})",
+                h.days,
+                values.join(", "),
+                h.windows
+            );
+        }
+    }
     if db.is_some() {
         println!("сохранено в SQLite");
     }

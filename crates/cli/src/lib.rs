@@ -20,6 +20,8 @@ pub struct Report {
     pub messages: usize,
     pub windows: usize,
     pub vector: Vec<f64>,
+    /// Профили за 7/30/90 дней, оканчивающиеся на последнем окне.
+    pub horizons: Vec<analysis::HorizonProfile>,
 }
 
 /// Разбор экспорта и нарезка на окна по `window_days` дней на чат.
@@ -91,11 +93,16 @@ pub fn analyze_tz(
         }
     }
     let vector = analysis::aggregate(&windows).values;
+    // Конец наблюдения — конец самого позднего окна: горизонты считаются
+    // назад от него, а не от «сейчас», чтобы прогон был воспроизводим.
+    let end = windows.iter().map(|w| w.window.1).max().unwrap_or(0);
+    let horizons = analysis::horizon_profiles(&windows, end);
     Ok(Report {
         chats,
         messages,
         windows: windows.len(),
         vector,
+        horizons,
     })
 }
 
@@ -166,6 +173,23 @@ mod tests {
         let report = analyze(EXPORT, 7, None).unwrap();
         assert_eq!(report.vector.len(), 4);
         assert!(report.vector[0] > 0.0);
+    }
+
+    #[test]
+    fn analyze_reports_three_horizons() {
+        let report = analyze(EXPORT, 7, None).unwrap();
+        assert_eq!(report.horizons.len(), 3);
+        let days: Vec<i64> = report.horizons.iter().map(|h| h.days).collect();
+        assert_eq!(days, analysis::HORIZONS_DAYS.to_vec());
+        // конец наблюдения — конец самого позднего окна (чат 8)
+        let end = 1_706_104_800;
+        assert_eq!(report.horizons[0].period.1, end);
+        // в последнюю неделю попадают оба окна: окно чата 7 перекрывает её
+        // на 419 025 с, окно чата 8 — целиком
+        assert_eq!(report.horizons[0].windows, 2);
+        // в квартал попадают оба окна
+        assert_eq!(report.horizons[2].windows, 2);
+        assert!(!report.horizons[0].vector.is_empty());
     }
 
     #[test]
