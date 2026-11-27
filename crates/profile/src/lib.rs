@@ -45,7 +45,9 @@ impl FeatureStore {
             // БД из более новой версии программы: старый код писать в неё не должен.
             return Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some(format!("db user_version {uv} новее поддерживаемой {DB_USER_VERSION}")),
+                Some(format!(
+                    "db user_version {uv} новее поддерживаемой {DB_USER_VERSION}"
+                )),
             )));
         }
         if uv == 0 {
@@ -85,7 +87,13 @@ impl FeatureStore {
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(chat_id_hash, window_start, window_end)
              DO UPDATE SET json = excluded.json",
-            rusqlite::params![f.schema_version, f.chat_id_hash as i64, f.window.0, f.window.1, json],
+            rusqlite::params![
+                f.schema_version,
+                f.chat_id_hash as i64,
+                f.window.0,
+                f.window.1,
+                json
+            ],
         )?;
         Ok(())
     }
@@ -105,10 +113,10 @@ impl FeatureStore {
              WHERE chat_id_hash = ?1 AND window_start >= ?2 AND window_start < ?3
              ORDER BY window_start",
         )?;
-        let rows = stmt.query_map(
-            rusqlite::params![chat_id_hash as i64, start, end],
-            |row| row.get::<_, String>(0),
-        )?;        let mut out = Vec::new();
+        let rows = stmt.query_map(rusqlite::params![chat_id_hash as i64, start, end], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut out = Vec::new();
         for row in rows {
             let f: WindowFeatures = serde_json::from_str(&row?)?;
             out.push(f.validate()?);

@@ -72,11 +72,7 @@ fn windows_from_events(
 /// Полный прогон: окна, агрегат, при необходимости запись в SQLite.
 /// `db`-запись требует, чтобы у каждого окна была личность (`chat_id_hash`),
 /// которую нарезка проставляет из хеша чата.
-pub fn analyze(
-    json: &str,
-    window_days: u32,
-    db: Option<&str>,
-) -> Result<Report, CliError> {
+pub fn analyze(json: &str, window_days: u32, db: Option<&str>) -> Result<Report, CliError> {
     analyze_tz(json, window_days, db, 3)
 }
 
@@ -184,8 +180,20 @@ mod tests {
         let store = profile::FeatureStore::open(conn).unwrap();
         // окна читаются по личности чата; два чата — две отдельные группы
         assert_eq!(store.chats().unwrap().len(), 2);
-        assert_eq!(store.range(session::hash_id("chat:7"), 0, i64::MAX).unwrap().len(), 1);
-        assert_eq!(store.range(session::hash_id("chat:8"), 0, i64::MAX).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .range(session::hash_id("chat:7"), 0, i64::MAX)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .range(session::hash_id("chat:8"), 0, i64::MAX)
+                .unwrap()
+                .len(),
+            1
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -74,19 +74,10 @@ pub struct LatencyQuantiles {
 
 /// Гистограмма длины сообщений по `LENGTH_EDGES`, верхняя граница корзины
 /// включительно. `total` — сумма корзин: нормализация не доверяет массиву.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LengthHistogram {
     pub buckets: [u32; 8],
     pub total: u32,
-}
-
-impl Default for LengthHistogram {
-    fn default() -> Self {
-        Self {
-            buckets: [0; 8],
-            total: 0,
-        }
-    }
 }
 
 impl LengthHistogram {
