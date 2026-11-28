@@ -1,0 +1,35 @@
+package ru.dispersonality.client
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MessengerTest {
+
+    @Test
+    fun clockOfIsEmptyForUnknownTime() {
+        assertEquals("", clockOf(0))
+        assertEquals("", clockOf(-5))
+    }
+
+    @Test
+    fun clockOfFormatsUnixSeconds() {
+        val text = clockOf(1_700_000_000)
+        assertTrue("ожидали ЧЧ:ММ, получили «$text»", Regex("""\d{2}:\d{2}""").matches(text))
+    }
+
+    @Test
+    fun chatEntryKeepsKeyAndLastText() {
+        val chat = ChatEntry(key = "Channel:42", title = "Чат", lastText = "привет", lastWhen = 1_700_000_000)
+        assertEquals("Channel:42", chat.key)
+        assertEquals("привет", chat.lastText)
+    }
+
+    @Test
+    fun messageEntryDistinguishesOwnMessages() {
+        val mine = MessageEntry(id = 1, outgoing = true, whenUnix = 0, text = "ок")
+        val theirs = MessageEntry(id = 2, outgoing = false, whenUnix = 0, text = "ага")
+        assertTrue(mine.outgoing)
+        assertEquals(false, theirs.outgoing)
+    }
+}

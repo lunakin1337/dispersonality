@@ -3,8 +3,10 @@
 //! Здесь единственное место, где появляется сеть. Все сетевые функции
 //! не покрыты юнит-тестами: проверка — только на запасном аккаунте.
 
+use crate::chat::{ChatMessage, ChatRow};
 use crate::{hash_id, normalize_with};
 use profile_core::{AttachmentKind, MessageEvent};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +14,7 @@ use std::time::Duration;
 use grammers_client::client::{LoginToken, UpdateStream};
 use grammers_client::message::Message;
 use grammers_client::sender::UpdatesConfiguration;
-use grammers_client::session::types::PeerId;
+use grammers_client::session::types::{PeerId, PeerRef};
 use grammers_client::session::updates::UpdatesLike;
 use grammers_client::update::Update;
 use grammers_client::{Client, InvocationError, SenderPool, SignInError};
@@ -34,6 +36,10 @@ pub enum LiveError {
     PasswordRequired,
     #[error("код подтверждения не введён")]
     NoCode,
+    #[error("чат не найден среди загруженных диалогов")]
+    UnknownChat,
+    #[error("пустое сообщение не отправляется")]
+    EmptyMessage,
 }
 
 impl From<InvocationError> for LiveError {
@@ -127,6 +133,7 @@ pub struct LiveSession {
     updates: Option<tokio::sync::mpsc::Receiver<UpdatesLike>>,
     phone: String,
     api_hash: String,
+    peers: HashMap<String, PeerRef>,
 }
 
 impl LiveSession {
@@ -147,6 +154,7 @@ impl LiveSession {
             updates: Some(updates),
             phone: config.phone.clone(),
             api_hash: config.api_hash.clone(),
+            peers: HashMap::new(),
         })
     }
 
@@ -159,6 +167,68 @@ impl LiveSession {
 
     pub async fn is_authorized(&self) -> Result<bool, LiveError> {
         Ok(self.client.is_authorized().await?)
+    }
+
+    /// Список диалогов с текстом последнего сообщения (ADR 0016).
+    /// Заодно заполняет карту «ключ → PeerRef»: без неё историю и отправку
+    /// не сделать, а разбирать ключ обратно в пир — хрупко.
+    pub async fn chats(&mut self, limit: usize) -> Result<Vec<ChatRow>, LiveError> {
+        use grammers_client::peer::Peer;
+        let mut rows = Vec::new();
+        let mut dialogs = self.client.iter_dialogs();
+        while rows.len() < limit {
+            let Some(dialog) = dialogs.next().await? else {
+                break;
+            };
+            let peer = dialog.peer().clone();
+            let key = peer_key(peer.id());
+            self.peers.insert(key.clone(), dialog.peer_ref());
+            let title = match peer {
+                Peer::Community(community) => community.title().to_string(),
+                Peer::Channel(channel) => channel.title().to_string(),
+                Peer::Group(group) => group.title().unwrap_or_default().to_string(),
+                Peer::User(user) => user.first_name().unwrap_or_default().to_string(),
+            };
+            let title = if title.is_empty() { key.clone() } else { title };
+            let (last_text, last_when) = match dialog.last_message.as_ref() {
+                Some(message) => (message.text().to_string(), message.date().as_second()),
+                None => (String::new(), 0),
+            };
+            rows.push(ChatRow {
+                key,
+                title,
+                last_text,
+                last_when,
+            });
+        }
+        Ok(rows)
+    }
+
+    /// История открытого диалога: старые сверху, чтобы пузыри шли как в чате.
+    pub async fn history(
+        &mut self,
+        key: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatMessage>, LiveError> {
+        let peer = *self.peers.get(key).ok_or(LiveError::UnknownChat)?;
+        let mut messages = self.client.iter_messages(peer).limit(limit);
+        let mut out = Vec::new();
+        while let Some(message) = messages.next().await? {
+            out.push(chat_message(&message));
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Отправить текст в чат. Пустую строку не шлём: Telegram ответит ошибкой.
+    pub async fn send_text(&mut self, key: &str, text: &str) -> Result<ChatMessage, LiveError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(LiveError::EmptyMessage);
+        }
+        let peer = *self.peers.get(key).ok_or(LiveError::UnknownChat)?;
+        let message = self.client.send_message(peer, trimmed).await?;
+        Ok(chat_message(&message))
     }
 
     /// Проверка живого соединения без логина: MTProto-хендшейк и RPC.
@@ -307,6 +377,25 @@ impl LiveFlow {
     pub fn flush(&self) -> Result<(), LiveError> {
         self.session.flush()
     }
+
+    /// Список диалогов для экрана чатов (ADR 0016).
+    pub async fn chats(&mut self, limit: usize) -> Result<Vec<ChatRow>, LiveError> {
+        self.session.chats(limit).await
+    }
+
+    /// История открытого диалога.
+    pub async fn history(
+        &mut self,
+        key: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatMessage>, LiveError> {
+        self.session.history(key, limit).await
+    }
+
+    /// Отправка текста в открытый диалог.
+    pub async fn send_text(&mut self, key: &str, text: &str) -> Result<ChatMessage, LiveError> {
+        self.session.send_text(key, text).await
+    }
 }
 
 /// Сообщение grammers → событие без текста. `None` для сообщений без
@@ -323,6 +412,16 @@ pub fn event_from_message(m: &Message) -> Option<MessageEvent> {
         AttachmentKind::None,
     )
     .ok()
+}
+
+/// Сообщение grammers → строка диалога для интерфейса (ADR 0016).
+pub fn chat_message(m: &Message) -> ChatMessage {
+    ChatMessage {
+        id: m.id(),
+        outgoing: m.outgoing(),
+        when: m.date().as_second(),
+        text: m.text().to_string(),
+    }
 }
 
 #[cfg(test)]

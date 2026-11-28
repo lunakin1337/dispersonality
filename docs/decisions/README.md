@@ -37,3 +37,4 @@
 - `0013-chernoviki-tolko-interfeys.md` — черновики: только интерфейс, реализация после альфы.
 - `0014-sessiya-faylom-bez-libsql.md` — сессия Telegram хранится JSON-файлом, `libsql` из зависимостей уходит.
 - `0015-zhivaya-sessiya-na-telefone.md` — живая сессия на телефоне: `LiveFlow` в `session`, блокирующий мост uniffi, вход по коду.
+- `0016-tekst-v-interfeys-otdelnym-putem.md` — мессенджер: текст и заголовки чатов идут в интерфейс отдельным путём, мимо анализа и хранилища.

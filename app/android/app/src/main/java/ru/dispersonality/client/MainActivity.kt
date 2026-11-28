@@ -56,19 +56,24 @@ import kotlinx.coroutines.withContext
 import uniffi.dispersonality_ffi.ProfileReport
 import uniffi.dispersonality_ffi.analyzeExport
 import uniffi.dispersonality_ffi.liveBegin
+import uniffi.dispersonality_ffi.liveChats
 import uniffi.dispersonality_ffi.liveClose
 import uniffi.dispersonality_ffi.liveConfigure
+import uniffi.dispersonality_ffi.liveHistory
 import uniffi.dispersonality_ffi.liveNext
+import uniffi.dispersonality_ffi.livePause
 import uniffi.dispersonality_ffi.liveReport
+import uniffi.dispersonality_ffi.liveResume
+import uniffi.dispersonality_ffi.liveSend
 import uniffi.dispersonality_ffi.liveSubmitCode
 import uniffi.dispersonality_ffi.report
 import uniffi.dispersonality_ffi.setOptout
 
 // Палитра строго из docs/skills/design-theme.md: фон, акцент, второй акцент.
-private val Bg = Color(0xFF0A1430)
-private val Accent = Color(0xFF0297DE)
-private val Second = Color(0xFFFC734D)
-private val Ink = Color(0xFFFFFFFF)
+internal val Bg = Color(0xFF0A1430)
+internal val Accent = Color(0xFF0297DE)
+internal val Second = Color(0xFFFC734D)
+internal val Ink = Color(0xFFFFFFFF)
 
 private val MetricLabels = listOf(
     "длина сообщения",
@@ -145,6 +150,77 @@ private fun Client() {
     var liveStatus by remember { mutableStateOf("") }
     var listenJob by remember { mutableStateOf<Job?>(null) }
 
+    var screen by remember { mutableStateOf("profile") }
+    var chats by remember { mutableStateOf(listOf<ChatEntry>()) }
+    var openKey by remember { mutableStateOf("") }
+    var openTitle by remember { mutableStateOf("") }
+    var messages by remember { mutableStateOf(listOf<MessageEntry>()) }
+    var chatBusy by remember { mutableStateOf(false) }
+    var chatStatus by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
+
+    suspend fun loadChats() {
+        chatBusy = true
+        chatStatus = ""
+        try {
+            chats = withContext(Dispatchers.IO) {
+                livePause()
+                try {
+                    liveChats(60u).map { it.toEntry() }
+                } finally {
+                    liveResume()
+                }
+            }
+            if (chats.isEmpty()) chatStatus = "диалогов не видно — нажмите «обновить»"
+        } catch (e: Exception) {
+            chatStatus = describe(e)
+        } finally {
+            chatBusy = false
+        }
+    }
+
+    suspend fun loadHistory(key: String) {
+        chatBusy = true
+        chatStatus = ""
+        try {
+            messages = withContext(Dispatchers.IO) {
+                livePause()
+                try {
+                    liveHistory(key, 60u).map { it.toEntry() }
+                } finally {
+                    liveResume()
+                }
+            }
+        } catch (e: Exception) {
+            chatStatus = describe(e)
+        } finally {
+            chatBusy = false
+        }
+    }
+
+    suspend fun sendDraft(key: String) {
+        val text = draft.trim()
+        if (text.isEmpty()) return
+        chatBusy = true
+        chatStatus = ""
+        try {
+            val sent = withContext(Dispatchers.IO) {
+                livePause()
+                try {
+                    liveSend(key, text).toEntry()
+                } finally {
+                    liveResume()
+                }
+            }
+            messages = messages + sent
+            draft = ""
+        } catch (e: Exception) {
+            chatStatus = describe(e)
+        } finally {
+            chatBusy = false
+        }
+    }
+
     suspend fun pullLiveReport() {
         report = withContext(Dispatchers.IO) { liveReport() }
     }
@@ -203,6 +279,42 @@ private fun Client() {
     }
 
     Box(Modifier.fillMaxSize().background(Bg).systemBarsPadding()) {
+        if (screen == "chats") {
+            MessengerScreen(
+                chats = chats,
+                busy = chatBusy,
+                status = chatStatus,
+                onRefresh = { scope.launch { loadChats() } },
+                onOpen = { chat ->
+                    openKey = chat.key
+                    openTitle = chat.title
+                    messages = emptyList()
+                    chatStatus = ""
+                    screen = "dialog"
+                    scope.launch { loadHistory(chat.key) }
+                },
+                onBack = {
+                    screen = "profile"
+                    scope.launch { runCatching { pullLiveReport() } }
+                },
+            )
+        } else if (screen == "dialog") {
+            DialogScreen(
+                title = openTitle,
+                messages = messages,
+                draft = draft,
+                onDraft = { draft = it },
+                busy = chatBusy,
+                status = chatStatus,
+                onSend = { scope.launch { sendDraft(openKey) } },
+                onRefresh = { scope.launch { loadHistory(openKey) } },
+                onBack = {
+                    screen = "chats"
+                    draft = ""
+                    scope.launch { loadChats() }
+                },
+            )
+        } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -324,6 +436,17 @@ private fun Client() {
                     },
                 )
             }
+            if (liveStage == "authorized" || liveStage == "listening" || liveStage == "code_sent") {
+                item {
+                    MessengerEntryCard(
+                        onOpen = {
+                            screen = "chats"
+                            chatStatus = ""
+                            scope.launch { loadChats() }
+                        },
+                    )
+                }
+            }
             val current = report
             if (current != null) {
                 item { SummaryCard(current) }
@@ -352,6 +475,7 @@ private fun Client() {
                 }
             }
             item { Footer() }
+        }
         }
     }
 }

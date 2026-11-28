@@ -4,6 +4,8 @@
 //! альфа читает Telegram Desktop export (`export`). Здесь — граница
 //! приватности: текст превращается в числа и дальше не идёт.
 
+#[cfg(feature = "live-session")]
+pub mod chat;
 pub mod export;
 #[cfg(feature = "live-session")]
 pub mod file_session;
