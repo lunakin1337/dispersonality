@@ -3,3 +3,11 @@
 *.session
 *.session-journal
 dispersonality.db
+
+# Android: собирается build.sh, в репозиторий не попадает
+app/android/.gradle/
+app/android/build/
+app/android/app/build/
+app/android/local.properties
+app/android/app/src/main/jniLibs/
+app/android/app/src/main/java/uniffi/

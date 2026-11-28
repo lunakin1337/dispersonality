@@ -8,6 +8,7 @@ members = [
     "crates/analysis",
     "crates/matching",
     "crates/cli",
+    "crates/ffi",
 ]
 
 [workspace.package]

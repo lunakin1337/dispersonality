@@ -1,0 +1,24 @@
+[package]
+name = "ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dispersonality_ffi"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+analysis = { path = "../analysis" }
+cli = { path = "../cli" }
+profile = { path = "../profile" }
+thiserror = { workspace = true }
+uniffi = { version = "=0.33.0", features = ["cli"] }
+
+# Для Android системного sqlite нет: ядро собирается с встроенным sqlite3.
+# Живая сессия (libsql) в эту сборку не входит — ADR 0007.
+rusqlite = { workspace = true, features = ["bundled"] }

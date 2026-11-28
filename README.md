@@ -76,6 +76,23 @@ cargo run -p cli -- serve --db store.db --port 8765      # затем откры
 через `SQLITE3_LIB_DIR` (см. ADR 0007), потому что `rusqlite` собирается без
 `bundled`.
 
+## Android-клиент
+
+`app/android` — приложение на Kotlin + Compose, которое ходит в ядро через
+`crates/ffi` (uniffi 0.33, ADR [0011](docs/decisions/0011-android-klient-uniffi.md)).
+Экран один: выбрать `result.json` системным диалогом, посмотреть профиль,
+горизонты и выключить сбор по чату. Файл читается на телефоне, сеть приложению
+не нужна.
+
+```bash
+export ANDROID_HOME=$HOME/android-sdk       # platform 35, build-tools 35.0.0, NDK 27
+./app/android/build.sh                      # .so → Kotlin-биндинги → app-debug.apk
+```
+
+APK: `app/android/app/build/outputs/apk/debug/app-debug.apk`, ABI `arm64-v8a`.
+В мобильную сборку `rusqlite` идёт с `bundled` — системного sqlite на Android
+нет.
+
 ## Roadmap
 
 Альфа-минимум на десктопе (4 недели, от экспорта):
