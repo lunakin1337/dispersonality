@@ -151,7 +151,23 @@ pub fn analyze_tz(
     db: Option<&str>,
     time_offset_hours: i32,
 ) -> Result<Report, CliError> {
-    let (mut per_chat_messages, mut windows) = build_windows(json, window_days, time_offset_hours)?;
+    let events = session::export::parse_export(json)?;
+    analyze_events(&events, window_days, db, time_offset_hours)
+}
+
+/// То же, но из уже нормализованных событий — путь живой сессии (ADR 0005).
+/// Сырой текст сюда не доходит: у `MessageEvent` только хеши, длины и время.
+pub fn analyze_events(
+    events: &[MessageEvent],
+    window_days: u32,
+    db: Option<&str>,
+    time_offset_hours: i32,
+) -> Result<Report, CliError> {
+    let mut per_chat_messages: BTreeMap<u64, usize> = BTreeMap::new();
+    for e in events {
+        *per_chat_messages.entry(e.chat_id_hash).or_default() += 1;
+    }
+    let mut windows = windows_from_events(events, window_days.max(1), time_offset_hours);
     if let Some(path) = db {
         let store = profile::FeatureStore::open(rusqlite::Connection::open(path)?)?;
         // Opt-out (ADR 0005): выключенный чат не попадает ни в отчёт, ни в БД.
@@ -164,23 +180,27 @@ pub fn analyze_tz(
             store.put(w)?;
         }
     }
+    Ok(report_from(&windows, per_chat_messages))
+}
+
+fn report_from(windows: &[WindowFeatures], per_chat_messages: BTreeMap<u64, usize>) -> Report {
     let chats = per_chat_messages.len();
     let messages = per_chat_messages.values().sum();
-    let vector = analysis::aggregate(&windows).values;
+    let vector = analysis::aggregate(windows).values;
     // Конец наблюдения — конец самого позднего окна: горизонты считаются
     // назад от него, а не от «сейчас», чтобы прогон был воспроизводим.
     let end = windows.iter().map(|w| w.window.1).max().unwrap_or(0);
-    let horizons = analysis::horizon_profiles(&windows, end);
-    let per_chat = chat_reports(&windows);
-    Ok(Report {
+    let horizons = analysis::horizon_profiles(windows, end);
+    let per_chat = chat_reports(windows);
+    Report {
         chats,
         messages,
         windows: windows.len(),
         vector,
         horizons,
         per_chat,
-        circadian: analysis::circadian(&windows),
-    })
+        circadian: analysis::circadian(windows),
+    }
 }
 
 #[cfg(test)]

@@ -12,13 +12,20 @@ crate-type = ["cdylib", "lib"]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
+[features]
+# Живая сессия Telegram: тянет grammers и tokio. Хранилище сессии своё,
+# файловое (crates/session/src/file_session.rs), поэтому libsql не нужен.
+live-session = ["dep:session", "session/live-session", "dep:tokio", "dep:profile-core"]
+
 [dependencies]
 analysis = { path = "../analysis" }
 cli = { path = "../cli" }
 profile = { path = "../profile" }
+profile-core = { path = "../profile-core", optional = true }
+session = { path = "../session", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "io-util"], optional = true }
 thiserror = { workspace = true }
 uniffi = { version = "=0.33.0", features = ["cli"] }
 
 # Для Android системного sqlite нет: ядро собирается с встроенным sqlite3.
-# Живая сессия (libsql) в эту сборку не входит — ADR 0007.
 rusqlite = { workspace = true, features = ["bundled"] }

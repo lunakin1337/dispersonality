@@ -1,5 +1,6 @@
 package ru.dispersonality.client
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,8 +21,10 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -41,14 +44,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.dispersonality_ffi.ProfileReport
 import uniffi.dispersonality_ffi.analyzeExport
+import uniffi.dispersonality_ffi.liveBegin
+import uniffi.dispersonality_ffi.liveClose
+import uniffi.dispersonality_ffi.liveConfigure
+import uniffi.dispersonality_ffi.liveNext
+import uniffi.dispersonality_ffi.liveReport
+import uniffi.dispersonality_ffi.liveSubmitCode
 import uniffi.dispersonality_ffi.report
 import uniffi.dispersonality_ffi.setOptout
 
@@ -70,6 +82,19 @@ private val MetricLabels = listOf(
 // Разумный потолок для полоски каждой метрики; доля ночных и TTR уже нормированы на 1.
 private val MetricScales = listOf(120.0, 4_000.0, 60.0, 1.0, 1.0, 15.0)
 
+// api_id и api_hash вводит сам пользователь, лежат они только в приватных
+// настройках приложения: в репозиторий и в APK они не попадают (AGENTS.md).
+private const val LivePrefs = "live"
+private const val ApiIdKey = "api_id"
+private const val ApiHashKey = "api_hash"
+private const val PhoneKey = "phone"
+
+private fun livePrefs(context: Context) =
+    context.getSharedPreferences(LivePrefs, Context.MODE_PRIVATE)
+
+// Часовой пояс телефона: окна режутся по локальным суткам, как в CLI.
+internal fun tzOffsetHours(epochMillis: Long = System.currentTimeMillis()): Int =
+    java.util.TimeZone.getDefault().getOffset(epochMillis) / 3_600_000
 // Доля полоски: у каждой метрики своя граница, иначе самая крупная схлопывает остальные в точку.
 internal fun metricFraction(index: Int, value: Double, fallbackMax: Double = 0.0): Float {
     val scale = MetricScales.getOrElse(index) { fallbackMax }
@@ -107,6 +132,45 @@ private fun Client() {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var days by remember { mutableIntStateOf(7) }
+
+    val sessionPath = remember { File(context.filesDir, "telegram.session").absolutePath }
+    val live = remember { livePrefs(context) }
+    var apiId by remember { mutableStateOf(live.getString(ApiIdKey, "") ?: "") }
+    var apiHash by remember { mutableStateOf(live.getString(ApiHashKey, "") ?: "") }
+    var phone by remember { mutableStateOf(live.getString(PhoneKey, "") ?: "") }
+    var code by remember { mutableStateOf("") }
+    var liveStage by remember { mutableStateOf("off") }
+    var liveCount by remember { mutableIntStateOf(0) }
+    var liveBusy by remember { mutableStateOf(false) }
+    var liveStatus by remember { mutableStateOf("") }
+    var listenJob by remember { mutableStateOf<Job?>(null) }
+
+    suspend fun pullLiveReport() {
+        report = withContext(Dispatchers.IO) { liveReport() }
+    }
+
+    fun startListening() {
+        listenJob?.cancel()
+        listenJob = scope.launch {
+            liveStage = "listening"
+            liveStatus = "слушаю новые сообщения"
+            var sinceReport = 0
+            while (isActive) {
+                val event = withContext(Dispatchers.IO) {
+                    runCatching { liveNext(15_000u) }.getOrNull()
+                }
+                if (!isActive) break
+                if (event != null) {
+                    liveCount += 1
+                    sinceReport += 1
+                    if (sinceReport >= 20) {
+                        sinceReport = 0
+                        runCatching { pullLiveReport() }
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         val loaded = withContext(Dispatchers.IO) { runCatching { report(dbPath) }.getOrNull() }
@@ -153,6 +217,110 @@ private fun Client() {
                     onPick = {
                         status = ""
                         picker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
+                )
+            }
+            item {
+                LiveCard(
+                    stage = liveStage,
+                    busy = liveBusy,
+                    status = liveStatus,
+                    count = liveCount,
+                    apiId = apiId,
+                    onApiId = { apiId = it },
+                    apiHash = apiHash,
+                    onApiHash = { apiHash = it },
+                    phone = phone,
+                    onPhone = { phone = it },
+                    code = code,
+                    onCode = { code = it },
+                    onRequestCode = {
+                        scope.launch {
+                            liveBusy = true
+                            liveStatus = "подключаюсь к Telegram…"
+                            try {
+                                val id = apiId.trim().toUIntOrNull()
+                                    ?: throw IllegalArgumentException("api_id — только цифры")
+                                live.edit()
+                                    .putString(ApiIdKey, apiId.trim())
+                                    .putString(ApiHashKey, apiHash.trim())
+                                    .putString(PhoneKey, phone.trim())
+                                    .apply()
+                                val state = withContext(Dispatchers.IO) {
+                                    liveBegin(
+                                        apiId = id,
+                                        apiHash = apiHash.trim(),
+                                        phone = phone.trim(),
+                                        sessionPath = sessionPath,
+                                    )
+                                }
+                                withContext(Dispatchers.IO) {
+                                    liveConfigure(
+                                        dbPath = dbPath,
+                                        windowDays = days.toUInt(),
+                                        tzOffsetHours = tzOffsetHours(),
+                                    )
+                                }
+                                liveStage = state
+                                if (state == "authorized") {
+                                    liveStatus = "вход сохранён"
+                                    startListening()
+                                } else {
+                                    liveStatus = "код отправлен в Telegram"
+                                }
+                            } catch (e: Exception) {
+                                liveStage = "off"
+                                liveStatus = describe(e)
+                            } finally {
+                                liveBusy = false
+                            }
+                        }
+                    },
+                    onSubmitCode = {
+                        scope.launch {
+                            liveBusy = true
+                            try {
+                                val state = withContext(Dispatchers.IO) {
+                                    liveSubmitCode(code.trim())
+                                }
+                                if (state == "authorized") {
+                                    liveStatus = "вошёл"
+                                    withContext(Dispatchers.IO) {
+                                        liveConfigure(
+                                            dbPath = dbPath,
+                                            windowDays = days.toUInt(),
+                                            tzOffsetHours = tzOffsetHours(),
+                                        )
+                                    }
+                                    startListening()
+                                } else {
+                                    liveStage = "code_sent"
+                                    liveStatus = "нужен пароль 2FA — этот шаг ещё не поддержан"
+                                }
+                            } catch (e: Exception) {
+                                liveStatus = describe(e)
+                            } finally {
+                                liveBusy = false
+                            }
+                        }
+                    },
+                    onStop = {
+                        listenJob?.cancel()
+                        listenJob = null
+                        scope.launch {
+                            liveBusy = true
+                            liveStatus = "останавливаю…"
+                            try {
+                                runCatching { pullLiveReport() }
+                                withContext(Dispatchers.IO) { liveClose() }
+                                liveStage = "off"
+                                liveStatus = "остановлено: окон ${report?.windows ?: 0u}"
+                            } catch (e: Exception) {
+                                liveStatus = describe(e)
+                            } finally {
+                                liveBusy = false
+                            }
+                        }
                     },
                 )
             }
@@ -235,6 +403,71 @@ private fun SectionTitle(text: String) {
         fontSize = 13.sp,
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.SemiBold,
+    )
+}
+
+@Composable
+private fun LiveCard(
+    stage: String,
+    busy: Boolean,
+    status: String,
+    count: Int,
+    apiId: String,
+    onApiId: (String) -> Unit,
+    apiHash: String,
+    onApiHash: (String) -> Unit,
+    phone: String,
+    onPhone: (String) -> Unit,
+    code: String,
+    onCode: (String) -> Unit,
+    onRequestCode: () -> Unit,
+    onSubmitCode: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val listening = stage == "listening"
+    Card {
+        SectionTitle("2. Живая сессия Telegram")
+        Text(
+            "Сообщения идут с телефона напрямую, без посредника. В ядро уходят только длина, время и хеш чата — текста нет ни в отчёте, ни в базе.",
+            color = Ink.copy(alpha = 0.7f),
+            fontSize = 13.sp,
+        )
+        Field("api_id", apiId, onApiId, KeyboardType.Number)
+        Field("api_hash", apiHash, onApiHash, KeyboardType.Text)
+        Field("телефон, +7…", phone, onPhone, KeyboardType.Phone)
+        Button(onClick = onRequestCode, enabled = !busy && !listening) {
+            Text(if (stage == "code_sent") "Запросить код ещё раз" else "Получить код")
+        }
+        if (stage == "code_sent") {
+            Field("код из Telegram", code, onCode, KeyboardType.Number)
+            Button(onClick = onSubmitCode, enabled = !busy && code.isNotBlank()) {
+                Text("Войти")
+            }
+        }
+        if (listening) {
+            Button(onClick = onStop, enabled = !busy) { Text("Остановить и посчитать") }
+            Text("поймано сообщений: $count", color = Accent, fontSize = 13.sp)
+        }
+        if (status.isNotEmpty()) {
+            Text(status, color = Ink.copy(alpha = 0.8f), fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun Field(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    keyboard: KeyboardType,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        modifier = Modifier.fillMaxWidth(),
     )
 }
 

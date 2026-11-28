@@ -34,3 +34,6 @@
 - `0010-klient-polzovatelya-na-hoste.md` — клиент пользователя: локальная страница на 127.0.0.1 без новых зависимостей.
 - `0011-android-klient-uniffi.md` — Android-клиент: мост uniffi, Compose, `bundled`-sqlite только в мобильной сборке.
 - `0012-schema-v5-chasy-sutok.md` — схема v5: гистограмма часов суток, циркадный профиль в отчёте, дашборде и приложении.
+- `0013-chernoviki-tolko-interfeys.md` — черновики: только интерфейс, реализация после альфы.
+- `0014-sessiya-faylom-bez-libsql.md` — сессия Telegram хранится JSON-файлом, `libsql` из зависимостей уходит.
+- `0015-zhivaya-sessiya-na-telefone.md` — живая сессия на телефоне: `LiveFlow` в `session`, блокирующий мост uniffi, вход по коду.

@@ -13,6 +13,7 @@ dispersonality.db
 
 # Android: собирается build.sh, в репозиторий не попадает
 app/android/.gradle/
+app/android/.kotlin/
 app/android/build/
 app/android/app/build/
 app/android/local.properties

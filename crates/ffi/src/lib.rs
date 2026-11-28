@@ -7,6 +7,9 @@ use std::fmt::Display;
 
 uniffi::setup_scaffolding!();
 
+#[cfg(feature = "live-session")]
+pub mod live;
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
     // Поле не `message`: в Kotlin у исключения уже есть `message` от Throwable.

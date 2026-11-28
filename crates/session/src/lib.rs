@@ -6,6 +6,8 @@
 
 pub mod export;
 #[cfg(feature = "live-session")]
+pub mod file_session;
+#[cfg(feature = "live-session")]
 pub mod live;
 
 use profile_core::{AttachmentKind, EventSource, MessageEvent, SourceError, TextStats};

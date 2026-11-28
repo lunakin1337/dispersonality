@@ -80,9 +80,14 @@ cargo run -p cli -- serve --db store.db --port 8765      # затем откры
 
 `app/android` — приложение на Kotlin + Compose, которое ходит в ядро через
 `crates/ffi` (uniffi 0.33, ADR [0011](docs/decisions/0011-android-klient-uniffi.md)).
-Экран один: выбрать `result.json` системным диалогом, посмотреть профиль,
-горизонты и выключить сбор по чату. Файл читается на телефоне, сеть приложению
-не нужна.
+Экранов два по порядку: импорт `result.json` системным диалогом и живая
+сессия Telegram (ADR [0015](docs/decisions/0015-zhivaya-sessiya-na-telefone.md)).
+
+Живая сессия: вводишь `api_id`, `api_hash` и номер, Telegram присылает код,
+после входа приложение слушает новые сообщения и пересчитывает профиль каждые
+20 событий. Ключи лежат только в приватных настройках приложения — в
+репозиторий и в APK они не попадают. Текст сообщений за границу `session` не
+выходит: наружу идут хеш чата, длина и время.
 
 ```bash
 export ANDROID_HOME=$HOME/android-sdk       # platform 35, build-tools 35.0.0, NDK 27
@@ -91,7 +96,8 @@ export ANDROID_HOME=$HOME/android-sdk       # platform 35, build-tools 35.0.0, N
 
 APK: `app/android/app/build/outputs/apk/debug/app-debug.apk`, ABI `arm64-v8a`.
 В мобильную сборку `rusqlite` идёт с `bundled` — системного sqlite на Android
-нет.
+нет. Сессия Telegram хранится JSON-файлом (`crates/session/src/file_session.rs`),
+поэтому `libsql` в зависимостях больше нет (ADR [0014](docs/decisions/0014-sessiya-faylom-bez-libsql.md)).
 
 ## Roadmap
 

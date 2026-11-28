@@ -7,11 +7,11 @@ use crate::{hash_id, normalize_with};
 use profile_core::{AttachmentKind, MessageEvent};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use grammers_client::client::UpdateStream;
+use grammers_client::client::{LoginToken, UpdateStream};
 use grammers_client::message::Message;
 use grammers_client::sender::UpdatesConfiguration;
-use grammers_client::session::storages::SqliteSession;
 use grammers_client::session::types::PeerId;
 use grammers_client::session::updates::UpdatesLike;
 use grammers_client::update::Update;
@@ -48,8 +48,8 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for LiveError {
     }
 }
 
-impl From<grammers_client::session::storages::SqliteSessionError> for LiveError {
-    fn from(e: grammers_client::session::storages::SqliteSessionError) -> Self {
+impl From<crate::file_session::FileSessionError> for LiveError {
+    fn from(e: crate::file_session::FileSessionError) -> Self {
         LiveError::Telegram(e.to_string())
     }
 }
@@ -123,6 +123,7 @@ pub fn peer_key(id: PeerId) -> String {
 
 pub struct LiveSession {
     client: Client,
+    store: Arc<crate::file_session::FileSession>,
     updates: Option<tokio::sync::mpsc::Receiver<UpdatesLike>>,
     phone: String,
     api_hash: String,
@@ -131,19 +132,29 @@ pub struct LiveSession {
 impl LiveSession {
     /// Открыть сессию из файла и поднять пул отправителя.
     pub async fn open(config: &LiveConfig) -> Result<Self, LiveError> {
-        let session = Arc::new(SqliteSession::open(&config.session_path).await?);
+        let session = Arc::new(crate::file_session::FileSession::open(
+            &config.session_path,
+        )?);
         let SenderPool {
             runner,
             handle,
             updates,
-        } = SenderPool::new(session, config.api_id);
+        } = SenderPool::new(session.clone(), config.api_id);
         tokio::spawn(runner.run());
         Ok(Self {
             client: Client::new(handle),
+            store: session,
             updates: Some(updates),
             phone: config.phone.clone(),
             api_hash: config.api_hash.clone(),
         })
+    }
+
+    /// Сбросить состояние сессии на диск немедленно: после входа это важно,
+    /// иначе код придётся запрашивать заново.
+    pub fn flush(&self) -> Result<(), LiveError> {
+        self.store.flush()?;
+        Ok(())
     }
 
     pub async fn is_authorized(&self) -> Result<bool, LiveError> {
@@ -167,6 +178,23 @@ impl LiveSession {
 
     /// Вход: код запрашивается у Telegram и передаётся извне (stdin/UI).
     /// `read_code` вызывается только если сессия не авторизована.
+    /// Шаг входа для UI: Telegram присылает код, наружу уходит токен.
+    pub async fn request_login_code(&self) -> Result<LoginToken, LiveError> {
+        Ok(self
+            .client
+            .request_login_code(&self.phone, &self.api_hash)
+            .await?)
+    }
+
+    /// Шаг входа для UI: проверка кода, после успеха сессия уже сохранена.
+    pub async fn submit_login_code(&self, token: &LoginToken, code: &str) -> Result<(), LiveError> {
+        match self.client.sign_in(token, code.trim()).await {
+            Ok(_user) => Ok(()),
+            Err(SignInError::PasswordRequired(_)) => Err(LiveError::PasswordRequired),
+            Err(e) => Err(LiveError::Telegram(e.to_string())),
+        }
+    }
+
     pub async fn ensure_login(
         &self,
         read_code: impl Fn() -> Option<String>,
@@ -174,16 +202,9 @@ impl LiveSession {
         if self.is_authorized().await? {
             return Ok(());
         }
-        let token = self
-            .client
-            .request_login_code(&self.phone, &self.api_hash)
-            .await?;
+        let token = self.request_login_code().await?;
         let code = read_code().ok_or(LiveError::NoCode)?;
-        match self.client.sign_in(&token, code.trim()).await {
-            Ok(_user) => Ok(()),
-            Err(SignInError::PasswordRequired(_)) => Err(LiveError::PasswordRequired),
-            Err(e) => Err(LiveError::Telegram(e.to_string())),
-        }
+        self.submit_login_code(&token, &code).await
     }
 
     /// Поток обновлений с закрытием пропусков (пиры должны быть в кеше сессии).
@@ -208,6 +229,83 @@ impl LiveSession {
                 _ => continue,
             }
         }
+    }
+}
+
+/// Итог второго шага входа.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginState {
+    /// Код принят, сессия уже на диске.
+    Authorized,
+    /// Включён пароль 2FA — этот шаг интерфейс пока не поддерживает.
+    PasswordRequired,
+}
+
+/// Пошаговый вход и поток событий для интерфейса (ADR 0011).
+///
+/// Наружу не выходят граммерсовые типы, внутри ничего не блокируется:
+/// сколько ждать очередного события, решает вызывающий.
+pub struct LiveFlow {
+    session: LiveSession,
+    token: Option<LoginToken>,
+    stream: Option<UpdateStream>,
+}
+
+impl LiveFlow {
+    pub async fn open(config: &LiveConfig) -> Result<Self, LiveError> {
+        Ok(Self {
+            session: LiveSession::open(config).await?,
+            token: None,
+            stream: None,
+        })
+    }
+
+    pub async fn is_authorized(&self) -> Result<bool, LiveError> {
+        self.session.is_authorized().await
+    }
+
+    /// Первый шаг: Telegram присылает код в приложение.
+    pub async fn request_code(&mut self) -> Result<(), LiveError> {
+        self.token = Some(self.session.request_login_code().await?);
+        Ok(())
+    }
+
+    /// Второй шаг: проверка кода. Токен остаётся, чтобы можно было
+    /// повторить ввод, если код не подошёл.
+    pub async fn submit_code(&mut self, code: &str) -> Result<LoginState, LiveError> {
+        let token = self.token.as_ref().ok_or(LiveError::NoCode)?;
+        match self.session.submit_login_code(token, code).await {
+            Ok(()) => {
+                self.session.flush()?;
+                self.token = None;
+                Ok(LoginState::Authorized)
+            }
+            Err(LiveError::PasswordRequired) => Ok(LoginState::PasswordRequired),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Ближайшее сообщение или `None`, если за `timeout` ничего не пришло.
+    pub async fn next_event(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<MessageEvent>, LiveError> {
+        if self.stream.is_none() {
+            self.stream = Some(self.session.stream().await?);
+        }
+        let stream = match self.stream.as_mut() {
+            Some(stream) => stream,
+            None => return Ok(None),
+        };
+        match tokio::time::timeout(timeout, LiveSession::next_event(stream)).await {
+            Ok(result) => result,
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Сбросить кэш пиров и состояние апдейтов на диск.
+    pub fn flush(&self) -> Result<(), LiveError> {
+        self.session.flush()
     }
 }
 
