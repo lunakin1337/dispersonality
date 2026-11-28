@@ -1,5 +1,12 @@
 /target
 /screenshots
+
+# Артефакты релизов: собираются локально, живут в ассетах GitHub
+/*.apk
+/*.zip
+
+# Служебные записи прогонов, не часть командной памяти
+.mlai/learned/
 *.session
 *.session-journal
 dispersonality.db

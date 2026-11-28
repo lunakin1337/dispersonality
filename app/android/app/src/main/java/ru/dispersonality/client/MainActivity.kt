@@ -6,10 +6,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,14 +21,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +66,16 @@ private val MetricLabels = listOf(
     "TTR",
     "слов в предложении",
 )
+
+// Разумный потолок для полоски каждой метрики; доля ночных и TTR уже нормированы на 1.
+private val MetricScales = listOf(120.0, 4_000.0, 60.0, 1.0, 1.0, 15.0)
+
+// Доля полоски: у каждой метрики своя граница, иначе самая крупная схлопывает остальные в точку.
+internal fun metricFraction(index: Int, value: Double, fallbackMax: Double = 0.0): Float {
+    val scale = MetricScales.getOrElse(index) { fallbackMax }
+    if (scale <= 0.0) return 0f
+    return (kotlin.math.abs(value) / scale).coerceIn(0.0, 1.0).toFloat()
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,6 +159,7 @@ private fun Client() {
             val current = report
             if (current != null) {
                 item { SummaryCard(current) }
+                item { CircadianCard(current) }
                 item { HorizonsCard(current) }
                 item { SectionTitle("Чаты и отказ от сбора") }
                 if (current.perChat.isEmpty()) {
@@ -236,7 +246,6 @@ private fun ImportCard(
     status: String,
     onPick: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
     Card {
         SectionTitle("1. Экспорт Telegram Desktop")
         Text(
@@ -244,21 +253,21 @@ private fun ImportCard(
             color = Ink.copy(alpha = 0.7f),
             fontSize = 13.sp,
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                TextButton(onClick = { open = true }) {
-                    Text("окно: $days дн.", color = Accent)
-                }
-                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                    listOf(7, 30, 90).forEach { value ->
-                        DropdownMenuItem(
-                            text = { Text("$value дней") },
-                            onClick = {
-                                onDays(value)
-                                open = false
-                            },
-                        )
-                    }
+        Text("окно агрегации", color = Ink.copy(alpha = 0.6f), fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(7, 30, 90).forEach { value ->
+                val selected = value == days
+                Surface(
+                    color = if (selected) Accent else Ink.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.clickable { onDays(value) },
+                ) {
+                    Text(
+                        "$value дн.",
+                        color = if (selected) Bg else Ink.copy(alpha = 0.8f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
                 }
             }
         }
@@ -298,7 +307,7 @@ private fun SummaryCard(report: ProfileReport) {
                         .height(8.dp)
                         .background(Ink.copy(alpha = 0.08f), RoundedCornerShape(4.dp))
                 ) {
-                    val fraction = if (max > 0.0) (kotlin.math.abs(value) / max).toFloat() else 0f
+                    val fraction = metricFraction(index, value, max)
                     Box(
                         Modifier
                             .fillMaxWidth(fraction.coerceIn(0.02f, 1f))
@@ -316,6 +325,49 @@ private fun Metric(value: String, label: String) {
     Column {
         Text(value, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         Text(label, color = Ink.copy(alpha = 0.6f), fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun CircadianCard(report: ProfileReport) {
+    val c = report.circadian
+    Card {
+        SectionTitle("часы суток · ${c.messages} сообщ.")
+        val peak = c.peakHour
+        if (peak == null || c.messages == 0u) {
+            Text("нет данных", color = Ink.copy(alpha = 0.6f), fontSize = 13.sp)
+        } else {
+            val max = c.hours.maxOrNull() ?: 0.0
+            Row(
+                modifier = Modifier.fillMaxWidth().height(104.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                c.hours.forEachIndexed { hour, share ->
+                    val fraction = if (max <= 0.0) 0.02f else (share / max).toFloat()
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight(fraction.coerceIn(0.02f, 1f))
+                            .background(
+                                if (hour == peak.toInt()) Accent else Accent.copy(alpha = 0.45f),
+                                RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp),
+                            ),
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                listOf("00", "06", "12", "23").forEach {
+                    Text(it, color = Ink.copy(alpha = 0.45f), fontSize = 11.sp)
+                }
+            }
+            Text(
+                "пик ${peak}:00–${(peak + 1u) % 24u}:00 · ночь 00–06: " +
+                    "%.1f%%".format(c.nightShare * 100),
+                color = Ink.copy(alpha = 0.6f),
+                fontSize = 13.sp,
+            )
+        }
     }
 }
 
