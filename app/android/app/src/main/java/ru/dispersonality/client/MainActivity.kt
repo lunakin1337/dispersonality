@@ -31,6 +31,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,13 +90,19 @@ private val MetricScales = listOf(120.0, 4_000.0, 60.0, 1.0, 1.0, 15.0)
 
 // api_id и api_hash вводит сам пользователь, лежат они только в приватных
 // настройках приложения: в репозиторий и в APK они не попадают (AGENTS.md).
-private const val LivePrefs = "live"
-private const val ApiIdKey = "api_id"
-private const val ApiHashKey = "api_hash"
-private const val PhoneKey = "phone"
+internal const val LivePrefs = "live"
+internal const val ApiIdKey = "api_id"
+internal const val ApiHashKey = "api_hash"
+internal const val PhoneKey = "phone"
 
-private fun livePrefs(context: Context) =
+internal fun livePrefs(context: Context) =
     context.getSharedPreferences(LivePrefs, Context.MODE_PRIVATE)
+
+/** Переходы экрана в фон и обратно: экран уступает слушание сервису. */
+internal object AppLifecycle {
+    var onForeground: (() -> Unit)? = null
+    var onBackground: (() -> Unit)? = null
+}
 
 // Часовой пояс телефона: окна режутся по локальным суткам, как в CLI.
 internal fun tzOffsetHours(epochMillis: Long = System.currentTimeMillis()): Int =
@@ -108,6 +115,17 @@ internal fun metricFraction(index: Int, value: Double, fallbackMax: Double = 0.0
 }
 
 class MainActivity : ComponentActivity() {
+
+    override fun onStart() {
+        super.onStart()
+        AppLifecycle.onForeground?.invoke()
+    }
+
+    override fun onStop() {
+        AppLifecycle.onBackground?.invoke()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -261,6 +279,41 @@ private fun Client() {
                     }
                 }
             }
+        }
+    }
+
+    val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    // Разрешение на уведомление сервиса (Android 13+) просим один раз после входа.
+    LaunchedEffect(liveStage) {
+        if (liveStage == "listening" || liveStage == "authorized") {
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                notifyPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Экран уступает слушание сервису, чтобы сообщения шли при закрытом экране.
+    DisposableEffect(Unit) {
+        AppLifecycle.onBackground = {
+            listenJob?.cancel()
+            listenJob = null
+            if (liveStage == "listening" || liveStage == "authorized") {
+                LiveService.start(context)
+            }
+        }
+        AppLifecycle.onForeground = {
+            LiveService.stop(context)
+            if ((liveStage == "listening" || liveStage == "authorized") && listenJob == null) {
+                startListening()
+            }
+        }
+        onDispose {
+            AppLifecycle.onBackground = null
+            AppLifecycle.onForeground = null
         }
     }
 
@@ -444,6 +497,7 @@ private fun Client() {
                     onStop = {
                         listenJob?.cancel()
                         listenJob = null
+                        LiveService.stop(context)
                         scope.launch {
                             liveBusy = true
                             liveStatus = "останавливаю…"

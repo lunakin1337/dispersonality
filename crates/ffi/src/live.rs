@@ -226,6 +226,12 @@ pub fn live_next(timeout_ms: u32) -> Result<Option<LiveEvent>, FfiError> {
     }
 }
 
+/// Открыта ли живая сессия в этом процессе (её держит экран или сервис).
+#[uniffi::export]
+pub fn live_opened() -> bool {
+    lock().map(|guard| guard.is_some()).unwrap_or(false)
+}
+
 /// Список диалогов с последним сообщением — первый экран мессенджера.
 #[uniffi::export]
 pub fn live_chats(limit: u32) -> Result<Vec<LiveChat>, FfiError> {
