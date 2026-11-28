@@ -14,8 +14,20 @@ class MessengerTest {
 
     @Test
     fun clockOfFormatsUnixSeconds() {
-        val text = clockOf(1_700_000_000)
+        val text = clockOf(1_700_000_000, nowMillis = 1_700_000_000_000)
         assertTrue("ожидали ЧЧ:ММ, получили «$text»", Regex("""\d{2}:\d{2}""").matches(text))
+    }
+
+    @Test
+    fun clockOfShowsDateForOtherDays() {
+        val text = clockOf(1_700_000_000, nowMillis = 1_700_000_000_000 + 3 * 86_400_000)
+        assertTrue("ожидали ДД.ММ, получили «$text»", Regex("""\d{2}\.\d{2}""").matches(text))
+    }
+
+    @Test
+    fun avatarLetterFallsBackForEmptyTitle() {
+        assertEquals("А", avatarLetter("алиса"))
+        assertEquals("?", avatarLetter("   "))
     }
 
     @Test

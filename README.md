@@ -80,9 +80,10 @@ cargo run -p cli -- serve --db store.db --port 8765      # затем откры
 
 `app/android` — приложение на Kotlin + Compose, которое ходит в ядро через
 `crates/ffi` (uniffi 0.33, ADR [0011](docs/decisions/0011-android-klient-uniffi.md)).
-Экранов три: импорт `result.json` системным диалогом, живая сессия Telegram
-(ADR [0015](docs/decisions/0015-zhivaya-sessiya-na-telefone.md)) и мессенджер —
-список чатов, диалог с пузырями и отправка (ADR
+Экранов два: главный — **чаты как в Telegram** (поиск, круглые аватары, время
+последнего сообщения, диалог с пузырями, галочки у своих и композер), и
+вкладка **«Анализ»** в нижнем меню — там вход в Telegram, импорт `result.json`
+и отчёты (ADR [0015](docs/decisions/0015-zhivaya-sessiya-na-telefone.md),
 [0016](docs/decisions/0016-tekst-v-interfeys-otdelnym-putem.md)).
 
 Живая сессия: вводишь `api_id`, `api_hash` и номер, Telegram присылает код,

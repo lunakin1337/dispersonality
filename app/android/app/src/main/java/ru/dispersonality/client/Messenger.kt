@@ -3,24 +3,34 @@ package ru.dispersonality.client
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,98 +62,142 @@ internal fun uniffi.dispersonality_ffi.LiveMessage.toEntry() =
     MessageEntry(id = id, outgoing = outgoing, whenUnix = whenUnix, text = text)
 
 private val ClockFormat = DateTimeFormatter.ofPattern("HH:mm")
+private val DayFormat = DateTimeFormatter.ofPattern("dd.MM")
 
-internal fun clockOf(epochSeconds: Long): String =
-    if (epochSeconds <= 0) {
-        ""
-    } else {
-        Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault()).format(ClockFormat)
-    }
+/** Время сообщения: сегодня — часы, иначе дата. */
+internal fun clockOf(epochSeconds: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    if (epochSeconds <= 0) return ""
+    val zone = ZoneId.systemDefault()
+    val moment = Instant.ofEpochSecond(epochSeconds).atZone(zone)
+    val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+    return if (moment.toLocalDate() == today) moment.format(ClockFormat) else moment.format(DayFormat)
+}
+
+private val AvatarColors = listOf(
+    Color(0xFF2E6BE6),
+    Color(0xFF3AA76D),
+    Color(0xFFE0A82E),
+    Color(0xFFE0662E),
+    Color(0xFF8E5BD9),
+    Color(0xFF2AA6A6),
+)
+
+internal fun avatarColor(key: String): Color =
+    AvatarColors[(key.hashCode() and 0x7fffffff) % AvatarColors.size]
+
+internal fun avatarLetter(title: String): String =
+    title.trim().take(1).uppercase().ifEmpty { "?" }
 
 @Composable
-internal fun MessengerEntryCard(onOpen: () -> Unit) {
-    Surface(
-        color = Accent.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
+internal fun Avatar(title: String, key: String, sizeDp: Int = 48) {
+    Box(
+        modifier = Modifier.size(sizeDp.dp).background(avatarColor(key), CircleShape),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    "3. Чаты Telegram",
-                    color = Ink,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "читать и писать прямо здесь",
-                    color = Ink.copy(alpha = 0.6f),
-                    fontSize = 12.sp,
-                )
-            }
-            Text("открыть →", color = Accent, fontSize = 13.sp)
-        }
+        Text(
+            avatarLetter(title),
+            color = Ink,
+            fontSize = (sizeDp / 2.3).sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
 @Composable
-internal fun MessengerScreen(
+internal fun ChatListScreen(
     chats: List<ChatEntry>,
     busy: Boolean,
     status: String,
+    offline: Boolean,
     onRefresh: () -> Unit,
     onOpen: (ChatEntry) -> Unit,
-    onBack: () -> Unit,
+    onLogin: () -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    var query by remember { mutableStateOf("") }
+    val shown = if (query.isBlank()) {
+        chats
+    } else {
+        chats.filter {
+            it.title.contains(query, ignoreCase = true) || it.lastText.contains(query, ignoreCase = true)
+        }
+    }
+    Column(Modifier.fillMaxSize().background(Bg)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                "чаты",
+                "dispersonality",
                 color = Ink,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                "обновить",
+                if (busy) "…" else "⟳",
                 color = Accent,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(end = 14.dp).clickable(enabled = !busy) { onRefresh() },
+                fontSize = 22.sp,
+                modifier = Modifier.clickable(enabled = !busy) { onRefresh() },
             )
-            Text("профиль", color = Ink.copy(alpha = 0.6f), fontSize = 13.sp, modifier = Modifier.clickable { onBack() })
         }
-        if (chats.isEmpty()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            placeholder = { Text("Поиск", fontSize = 14.sp) },
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
+        if (offline) {
+            Surface(
+                color = Accent.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp).clickable(onClick = onLogin),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Войти в Telegram", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "чаты появятся здесь после входа по номеру",
+                        color = Ink.copy(alpha = 0.65f),
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+        if (shown.isEmpty() && !offline) {
             Text(
-                if (busy) "загружаю диалоги…" else "Пока пусто — нажмите «обновить».",
-                color = Ink.copy(alpha = 0.6f),
+                if (busy) "загружаю диалоги…" else "Пока пусто — нажмите ⟳ наверху.",
+                color = Ink.copy(alpha = 0.55f),
                 fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp),
             )
         }
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(chats, key = { it.key }) { chat ->
+        LazyColumn(Modifier.weight(1f)) {
+            items(shown, key = { it.key }) { chat ->
                 ChatLine(chat) { onOpen(chat) }
             }
         }
         if (status.isNotEmpty()) {
-            Text(status, color = Second, fontSize = 12.sp)
+            Text(
+                status,
+                color = Second,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
     }
 }
 
 @Composable
 private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
-    Surface(
-        color = Ink.copy(alpha = 0.05f),
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Avatar(title = chat.title, key = chat.key)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     chat.title,
@@ -154,7 +208,7 @@ private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(clockOf(chat.lastWhen), color = Ink.copy(alpha = 0.4f), fontSize = 11.sp)
+                Text(clockOf(chat.lastWhen), color = Ink.copy(alpha = 0.45f), fontSize = 11.sp)
             }
             Text(
                 chat.lastText.ifEmpty { "—" },
@@ -170,6 +224,7 @@ private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
 @Composable
 internal fun DialogScreen(
     title: String,
+    chatKey: String,
     messages: List<MessageEntry>,
     draft: String,
     onDraft: (String) -> Unit,
@@ -185,42 +240,69 @@ internal fun DialogScreen(
             listState.animateScrollToItem(messages.lastIndex)
         }
     }
-    Column(
-        Modifier.fillMaxSize().background(Bg).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("← назад", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { onBack() })
+    Column(Modifier.fillMaxSize().background(Bg)) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .background(Ink.copy(alpha = 0.04f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
-                title,
-                color = Ink,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(start = 12.dp),
-            )
-            Text(
-                "обновить",
+                "‹",
                 color = Accent,
-                fontSize = 13.sp,
+                fontSize = 30.sp,
+                modifier = Modifier.clickable { onBack() },
+            )
+            Avatar(title = title, key = chatKey, sizeDp = 36)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    color = Ink,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (busy) "обновляю…" else "Telegram",
+                    color = Ink.copy(alpha = 0.5f),
+                    fontSize = 11.sp,
+                )
+            }
+            Text(
+                "⟳",
+                color = Accent,
+                fontSize = 20.sp,
                 modifier = Modifier.clickable(enabled = !busy) { onRefresh() },
             )
         }
         if (busy && messages.isEmpty()) {
-            Text("читаю историю…", color = Ink.copy(alpha = 0.6f), fontSize = 13.sp)
+            Text(
+                "читаю историю…",
+                color = Ink.copy(alpha = 0.55f),
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp),
+            )
         }
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(vertical = 10.dp),
         ) {
             items(messages, key = { it.id }) { message -> Bubble(message) }
         }
         if (status.isNotEmpty()) {
-            Text(status, color = Second, fontSize = 12.sp)
+            Text(
+                status,
+                color = Second,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
         }
         Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -228,11 +310,19 @@ internal fun DialogScreen(
                 value = draft,
                 onValueChange = onDraft,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("сообщение") },
+                placeholder = { Text("Сообщение") },
                 maxLines = 5,
+                shape = RoundedCornerShape(22.dp),
             )
-            Button(onClick = onSend, enabled = !busy && draft.isNotBlank()) {
-                Text("→")
+            Button(
+                onClick = onSend,
+                enabled = !busy && draft.isNotBlank(),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                modifier = Modifier.size(48.dp),
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Text("➤", color = Ink, fontSize = 16.sp)
             }
         }
     }
@@ -245,17 +335,47 @@ private fun Bubble(message: MessageEntry) {
         horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
     ) {
         Surface(
-            color = if (message.outgoing) Accent.copy(alpha = 0.25f) else Ink.copy(alpha = 0.07f),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.widthIn(max = 300.dp),
+            color = if (message.outgoing) Accent.copy(alpha = 0.28f) else Ink.copy(alpha = 0.08f),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.widthIn(max = 310.dp),
         ) {
-            Column(
-                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            Row(
+                Modifier.padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(message.text.ifEmpty { "—" }, color = Ink, fontSize = 14.sp)
-                Text(clockOf(message.whenUnix), color = Ink.copy(alpha = 0.4f), fontSize = 10.sp)
+                Text(message.text.ifEmpty { "—" }, color = Ink, fontSize = 15.sp, lineHeight = 20.sp)
+                Text(
+                    clockOf(message.whenUnix) + if (message.outgoing) " ✓✓" else "",
+                    color = Ink.copy(alpha = 0.45f),
+                    fontSize = 10.sp,
+                )
             }
         }
     }
+}
+
+/** Нижнее меню: чаты — главный экран, анализ — отдельная вкладка. */
+@Composable
+internal fun BottomBar(tab: String, onTab: (String) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .background(Ink.copy(alpha = 0.05f))
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        TabItem("▤  Чаты", tab == "chats") { onTab("chats") }
+        TabItem("◧  Анализ", tab == "analysis") { onTab("analysis") }
+    }
+}
+
+@Composable
+private fun TabItem(label: String, active: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        color = if (active) Accent else Ink.copy(alpha = 0.5f),
+        fontSize = 14.sp,
+        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 28.dp, vertical = 6.dp),
+    )
 }

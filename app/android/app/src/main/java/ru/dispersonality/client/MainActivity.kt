@@ -150,7 +150,8 @@ private fun Client() {
     var liveStatus by remember { mutableStateOf("") }
     var listenJob by remember { mutableStateOf<Job?>(null) }
 
-    var screen by remember { mutableStateOf("profile") }
+    var tab by remember { mutableStateOf("chats") }
+    var screen by remember { mutableStateOf("list") }
     var chats by remember { mutableStateOf(listOf<ChatEntry>()) }
     var openKey by remember { mutableStateOf("") }
     var openTitle by remember { mutableStateOf("") }
@@ -158,6 +159,13 @@ private fun Client() {
     var chatBusy by remember { mutableStateOf(false) }
     var chatStatus by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
+
+    // Пока Telegram не подключён, главный экран пуст: показываем вход.
+    LaunchedEffect(liveStage) {
+        if (liveStage == "off") tab = "analysis"
+    }
+
+    // После входа сразу подтягиваем диалоги на главный экран.
 
     suspend fun loadChats() {
         chatBusy = true
@@ -221,6 +229,14 @@ private fun Client() {
         }
     }
 
+    // После входа сразу подтягиваем диалоги на главный экран.
+    LaunchedEffect(liveStage) {
+        if (liveStage == "listening" || liveStage == "authorized") {
+            tab = "chats"
+            loadChats()
+        }
+    }
+
     suspend fun pullLiveReport() {
         report = withContext(Dispatchers.IO) { liveReport() }
     }
@@ -279,41 +295,50 @@ private fun Client() {
     }
 
     Box(Modifier.fillMaxSize().background(Bg).systemBarsPadding()) {
-        if (screen == "chats") {
-            MessengerScreen(
-                chats = chats,
-                busy = chatBusy,
-                status = chatStatus,
-                onRefresh = { scope.launch { loadChats() } },
-                onOpen = { chat ->
-                    openKey = chat.key
-                    openTitle = chat.title
-                    messages = emptyList()
-                    chatStatus = ""
-                    screen = "dialog"
-                    scope.launch { loadHistory(chat.key) }
-                },
-                onBack = {
-                    screen = "profile"
-                    scope.launch { runCatching { pullLiveReport() } }
-                },
-            )
-        } else if (screen == "dialog") {
-            DialogScreen(
-                title = openTitle,
-                messages = messages,
-                draft = draft,
-                onDraft = { draft = it },
-                busy = chatBusy,
-                status = chatStatus,
-                onSend = { scope.launch { sendDraft(openKey) } },
-                onRefresh = { scope.launch { loadHistory(openKey) } },
-                onBack = {
-                    screen = "chats"
-                    draft = ""
-                    scope.launch { loadChats() }
-                },
-            )
+        Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f)) {
+        if (tab == "chats") {
+            if (screen == "dialog") {
+                DialogScreen(
+                    title = openTitle,
+                    chatKey = openKey,
+                    messages = messages,
+                    draft = draft,
+                    onDraft = { draft = it },
+                    busy = chatBusy,
+                    status = chatStatus,
+                    onSend = { scope.launch { sendDraft(openKey) } },
+                    onRefresh = { scope.launch { loadHistory(openKey) } },
+                    onBack = {
+                        screen = "list"
+                        draft = ""
+                        scope.launch { loadChats() }
+                    },
+                )
+            } else {
+                ChatListScreen(
+                    chats = chats,
+                    busy = chatBusy,
+                    status = chatStatus,
+                    offline = liveStage == "off",
+                    onRefresh = {
+                        if (liveStage == "off") {
+                            tab = "analysis"
+                        } else {
+                            scope.launch { loadChats() }
+                        }
+                    },
+                    onOpen = { chat ->
+                        openKey = chat.key
+                        openTitle = chat.title
+                        messages = emptyList()
+                        chatStatus = ""
+                        screen = "dialog"
+                        scope.launch { loadHistory(chat.key) }
+                    },
+                    onLogin = { tab = "analysis" },
+                )
+            }
         } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -438,12 +463,11 @@ private fun Client() {
             }
             if (liveStage == "authorized" || liveStage == "listening" || liveStage == "code_sent") {
                 item {
-                    MessengerEntryCard(
-                        onOpen = {
-                            screen = "chats"
-                            chatStatus = ""
-                            scope.launch { loadChats() }
-                        },
+                    Text(
+                        "чаты Telegram — на первой вкладке внизу",
+                        color = Ink.copy(alpha = 0.5f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -477,6 +501,16 @@ private fun Client() {
             item { Footer() }
         }
         }
+        }
+        if (screen != "dialog") {
+            BottomBar(tab = tab, onTab = { next ->
+                if (next == "chats" && liveStage != "off") {
+                    scope.launch { loadChats() }
+                }
+                tab = next
+            })
+        }
+        }
     }
 }
 
@@ -484,8 +518,8 @@ private fun Client() {
 private fun Header() {
     Column {
         Text(
-            "dispersonality",
-            color = Accent,
+            "Анализ",
+            color = Ink,
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
         )
