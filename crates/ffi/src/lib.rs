@@ -46,6 +46,15 @@ pub struct ChatSummary {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct CircadianInfo {
+    /// Доли по часам 00–23; пустой список — данных нет (не 24 нуля).
+    pub hours: Vec<f64>,
+    pub peak_hour: Option<u32>,
+    pub night_share: f64,
+    pub messages: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct ProfileReport {
     pub chats: u32,
     pub messages: u32,
@@ -53,6 +62,7 @@ pub struct ProfileReport {
     pub vector: Vec<f64>,
     pub horizons: Vec<HorizonRow>,
     pub per_chat: Vec<ChatSummary>,
+    pub circadian: CircadianInfo,
 }
 
 /// Разбор экспорта Telegram Desktop из строки: так клиент отдаёт файл,
@@ -132,6 +142,12 @@ fn to_profile_report(report: &cli::Report, opted_out: &[u64]) -> ProfileReport {
                 }),
             })
             .collect(),
+        circadian: CircadianInfo {
+            hours: report.circadian.hours.to_vec(),
+            peak_hour: report.circadian.peak_hour,
+            night_share: report.circadian.night_share,
+            messages: report.circadian.messages,
+        },
     }
 }
 
@@ -181,6 +197,17 @@ mod tests {
         assert_eq!(report.horizons[0].days, 7);
         assert_eq!(report.per_chat[0].chat_hash.len(), 16);
         assert!(!report.per_chat[0].opted_out);
+        assert_eq!(report.circadian.hours.len(), 24);
+        assert!(
+            report.circadian.messages > 0,
+            "циркад читается из базы: чаты {:?}",
+            report.circadian.messages
+        );
+        assert_eq!(
+            report.circadian.messages as usize, 80,
+            "в гистограмму попадают все окна базы"
+        );
+        assert!((report.circadian.hours.iter().sum::<f64>() - 1.0).abs() < 1e-9);
         std::fs::remove_dir_all(std::path::Path::new(&db).parent().unwrap()).ok();
     }
 

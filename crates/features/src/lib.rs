@@ -4,8 +4,8 @@
 //! посчитанных внутри `session`.
 
 use profile_core::{
-    BehaviorFeatures, LatencyQuantiles, LengthHistogram, MessageEvent, StyleFeatures,
-    WindowFeatures,
+    BehaviorFeatures, HourHistogram, LatencyQuantiles, LengthHistogram, MessageEvent,
+    StyleFeatures, WindowFeatures,
 };
 
 fn hour_of(timestamp: i64, time_offset_hours: i32) -> u32 {
@@ -175,6 +175,16 @@ pub fn behavior_features(
     }
 }
 
+/// Часы суток окна (ADR 0012): распределение сообщений по локальным часам
+/// 00–23. Пустой вход — пустая гистограмма, а не 24 нуля без счётчика.
+pub fn hour_histogram(events: &[MessageEvent], time_offset_hours: i32) -> HourHistogram {
+    let mut histogram = HourHistogram::default();
+    for e in events {
+        histogram.push(hour_of(e.timestamp, time_offset_hours));
+    }
+    histogram
+}
+
 pub fn window_features(
     events: &[MessageEvent],
     window_secs: i64,
@@ -190,6 +200,7 @@ pub fn window_features(
         behavior: behavior_features(events, window_secs, time_offset_hours),
         latency: latency_quantiles(&latencies),
         length_histogram: histogram,
+        hour_histogram: hour_histogram(events, time_offset_hours),
         ..Default::default()
     }
 }
@@ -382,5 +393,28 @@ mod tests {
         assert_eq!(f.length_histogram.total, 3);
         // 30 -> корз.2, 1500 -> корз.7, 20 -> корз.1
         assert_eq!(f.length_histogram.buckets, [0, 1, 1, 0, 0, 0, 0, 1]);
+        assert_eq!(f.hour_histogram.total, 3);
+    }
+
+    #[test]
+    fn hour_histogram_counts_local_hours() {
+        // 00:30, 00:59 — час 0; 23:00 UTC при +3 — час 2 следующих суток.
+        let events = [ev(30, 5, true), ev(3_599, 5, true), ev(23 * 3600, 5, true)];
+        let utc = hour_histogram(&events, 0);
+        assert_eq!(utc.total, 3);
+        assert_eq!(utc.total, utc.hours.iter().sum::<u32>());
+        assert_eq!(utc.hours[0], 2);
+        assert_eq!(utc.hours[23], 1);
+        let msk = hour_histogram(&events, 3);
+        assert_eq!(msk.hours[0], 0, "00:00 UTC — это 03:00 MSK");
+        assert_eq!(msk.hours[3], 2);
+        assert_eq!(msk.hours[2], 1);
+    }
+
+    #[test]
+    fn hour_histogram_of_empty_window_is_empty_not_zeros_with_wrapper() {
+        let h = hour_histogram(&[], 3);
+        assert_eq!(h.total, 0);
+        assert_eq!(h.hours, [0u32; 24]);
     }
 }

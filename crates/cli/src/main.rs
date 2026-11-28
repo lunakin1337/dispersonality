@@ -214,6 +214,16 @@ fn analyze(args: &[String]) -> Result<ExitCode, String> {
             );
         }
     }
+    match report.circadian.peak_hour {
+        Some(hour) => println!(
+            "циркад: пик {}:00–{}:00, ночь {:.1}%, сообщений {}",
+            hour,
+            (hour + 1) % 24,
+            report.circadian.night_share * 100.0,
+            report.circadian.messages
+        ),
+        None => println!("циркад: нет данных"),
+    }
     if report.per_chat.len() > 1 {
         println!("по чатам:");
         for chat in &report.per_chat {

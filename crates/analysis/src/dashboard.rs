@@ -4,7 +4,7 @@
 //! тянет запросов. Палитра строго из `docs/skills/design-theme.md`:
 //! фон `#0A1430`, основной акцент `#0297DE`, второй `#FC734D`.
 
-use crate::{ChatReport, VECTOR_LEN};
+use crate::{ChatReport, CircadianProfile, VECTOR_LEN};
 
 const BG: &str = "#0A1430";
 const ACCENT: &str = "#0297DE";
@@ -24,8 +24,9 @@ const LABELS: [&str; VECTOR_LEN] = [
 pub const PALETTE: [&str; 3] = [BG, ACCENT, ACCENT_2];
 
 /// Статическая страница по отчётам чатов.
-pub fn html(chats: &[ChatReport]) -> String {
+pub fn html(chats: &[ChatReport], circadian: &CircadianProfile) -> String {
     let mut body = String::new();
+    body.push_str(&circadian_card(circadian));
     if chats.is_empty() {
         body.push_str("<p class=\"empty\">Данных нет: в хранилище ни одного окна.</p>");
     }
@@ -71,6 +72,11 @@ th{{color:var(--dim);font-weight:500;font-size:12px}}
 background:rgba(252,115,77,.15);color:var(--accent2);border:1px solid rgba(252,115,77,.4)}}
 .badge.ok{{background:rgba(2,151,222,.12);color:var(--accent);border-color:rgba(2,151,222,.4)}}
 .empty{{color:var(--dim)}}
+.hours{{display:grid;grid-template-columns:repeat(24,1fr);gap:2px;align-items:end;
+height:110px;margin:0 0 6px}}
+.hour{{background:var(--accent);border-radius:3px 3px 0 0;min-height:2px}}
+.axis{{display:grid;grid-template-columns:repeat(4,1fr);color:var(--dim);font-size:11px}}
+.axis span:last-child{{text-align:right}}
 </style></head><body><main>
 <h1>Dispersonality</h1>
 <p class="sub">Профиль стиля общения: {n_chats} чат(ов), {total_windows} окон.
@@ -78,6 +84,41 @@ background:rgba(252,115,77,.15);color:var(--accent2);border:1px solid rgba(252,1
 {body}
 </main></body></html>"#,
         n_chats = chats.len(),
+    )
+}
+
+fn circadian_card(c: &CircadianProfile) -> String {
+    if c.messages == 0 || c.peak_hour.is_none() {
+        return "<section class=\"card\"><h2>часы суток</h2>\
+<p class=\"empty\">нет данных</p></section>"
+            .to_string();
+    }
+    let max = c.hours.iter().copied().fold(0.0f64, f64::max).max(1e-9);
+    let bars: String = c
+        .hours
+        .iter()
+        .enumerate()
+        .map(|(hour, share)| {
+            format!(
+                "<div class=\"hour\" style=\"height:{:.1}%\" title=\"{:02}:00 — {:.1}%\"></div>",
+                share / max * 100.0,
+                hour,
+                share * 100.0
+            )
+        })
+        .collect();
+    let peak = c.peak_hour.unwrap_or(0);
+    format!(
+        r#"<section class="card">
+<h2>часы суток · {} сообщ.</h2>
+<div class="hours">{bars}</div>
+<div class="axis"><span>00</span><span>06</span><span>12</span><span>18</span></div>
+<p class="empty">пик {}:00–{}:00 · ночь 00–06: {:.1}%</p>
+</section>"#,
+        c.messages,
+        peak,
+        (peak + 1) % 24,
+        c.night_share * 100.0
     )
 }
 
@@ -154,7 +195,7 @@ fn num(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{horizon_profiles, ProfileVector};
+    use crate::{circadian, horizon_profiles, ProfileVector};
     use profile_core::{BehaviorFeatures, StyleFeatures, WindowFeatures};
 
     fn chat(hash: u64, windows: Vec<WindowFeatures>) -> ChatReport {
@@ -169,8 +210,10 @@ mod tests {
 
     #[test]
     fn empty_store_renders_page_with_hint() {
-        let page = html(&[]);
+        let page = html(&[], &circadian(&[]));
         assert!(page.contains("Данных нет"));
+        assert!(page.contains("часы суток"));
+        assert!(page.contains("нет данных"));
         assert!(page.contains("<!DOCTYPE html>"));
         // палитра строго из темы
         for color in PALETTE {
@@ -194,11 +237,23 @@ mod tests {
             window: (0, 7 * crate::DAY_SECS),
             ..Default::default()
         };
-        let page = html(&[chat(0xdeadbeef, vec![w])]);
+        let mut hours = profile_core::HourHistogram::default();
+        for _ in 0..5 {
+            hours.push(21);
+        }
+        let page = html(
+            &[chat(0xdeadbeef, vec![w])],
+            &circadian(&[WindowFeatures {
+                hour_histogram: hours,
+                ..Default::default()
+            }]),
+        );
         assert!(page.contains("deadbeef"));
         assert!(page.contains("<b>42</b>"));
         assert!(page.contains("TTR"));
         assert!(page.contains("дрейфа нет"));
+        assert!(page.contains("часы суток · 5 сообщ."));
+        assert!(page.contains("пик 21:00–22:00"));
         // число без хвостовых нулей
         assert!(page.contains("<b>0.75</b>"));
         assert!(!page.contains("42.000"));

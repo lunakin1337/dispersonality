@@ -6,7 +6,7 @@
 
 ## Статус
 
-ADR приняты: хранилище — SQLite ([0002](docs/decisions/0002-hranenie-vektorov.md)), схема типов ([0003](docs/decisions/0003-shcema-profile-core.md)), UI — Kotlin + uniffi ([0004](docs/decisions/0004-ui-stack.md)), соответствие ToS — альфа от экспорта, live-сессия за флагом ([0005](docs/decisions/0005-tos-compliance.md)), статистика текста в событии — схема v2 ([0006](docs/decisions/0006-textstats-schema-v2.md)), личность окна и распределения — v3 ([0008](docs/decisions/0008-schema-v3-okno-i-raspredeleniya.md)), TTR и структура предложений — v4 ([0009](docs/decisions/0009-schema-v4-ttr-i-predlozheniya.md)).
+ADR приняты: хранилище — SQLite ([0002](docs/decisions/0002-hranenie-vektorov.md)), схема типов ([0003](docs/decisions/0003-shcema-profile-core.md)), UI — Kotlin + uniffi ([0004](docs/decisions/0004-ui-stack.md)), соответствие ToS — альфа от экспорта, live-сессия за флагом ([0005](docs/decisions/0005-tos-compliance.md)), статистика текста в событии — схема v2 ([0006](docs/decisions/0006-textstats-schema-v2.md)), личность окна и распределения — v3 ([0008](docs/decisions/0008-schema-v3-okno-i-raspredeleniya.md)), TTR и структура предложений — v4 ([0009](docs/decisions/0009-schema-v4-ttr-i-predlozheniya.md)), часы суток и циркадный профиль — v5 ([0012](docs/decisions/0012-schema-v5-chasy-sutok.md)).
 
 Альфа-минимум на десктопе собран: экспорт Telegram Desktop → `MessageEvent` → окна → признаки (стилометрия, TTR, длина предложения, поведение) → SQLite → вектор из шести компонент, агрегация 7/30/90 с весами по перекрытию, детектор дрейфа по точке смены, дашборд в HTML, opt-out по чату, бенчмарк прогона, клиент пользователя на локальной странице (ADR 0010). Живая сессия grammers подключена за фича-флагом `live-session` (ADR 0005).
 

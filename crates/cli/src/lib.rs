@@ -29,6 +29,8 @@ pub struct Report {
     /// Всё то же по отдельности на каждый чат: дрейф имеет смысл только
     /// внутри одной личности, общий вектор его размывает.
     pub per_chat: Vec<analysis::ChatReport>,
+    /// Часы суток (ADR 0012) по всем окнам отчёта.
+    pub circadian: analysis::CircadianProfile,
 }
 
 /// Отчёт по базе: все сохранённые окна без экспорта.
@@ -50,13 +52,14 @@ pub fn report_from_db(db: &str) -> Result<Report, CliError> {
         vector: analysis::aggregate(&windows).values,
         horizons: analysis::horizon_profiles(&windows, end),
         per_chat: analysis::chat_reports(&windows),
+        circadian: analysis::circadian(&windows),
     })
 }
 
 /// Дашборд по базе: HTML пишется в `out` и путь возвращается.
 pub fn write_dashboard(db: &str, out: &str) -> Result<usize, CliError> {
     let report = report_from_db(db)?;
-    let page = analysis::dashboard::html(&report.per_chat);
+    let page = analysis::dashboard::html(&report.per_chat, &report.circadian);
     std::fs::write(out, page)?;
     Ok(report.chats)
 }
@@ -176,6 +179,7 @@ pub fn analyze_tz(
         vector,
         horizons,
         per_chat,
+        circadian: analysis::circadian(&windows),
     })
 }
 

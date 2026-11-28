@@ -33,3 +33,4 @@
 - `0009-schema-v4-ttr-i-predlozheniya.md` — схема v4: TTR, слов на предложение, вектор из шести компонент.
 - `0010-klient-polzovatelya-na-hoste.md` — клиент пользователя: локальная страница на 127.0.0.1 без новых зависимостей.
 - `0011-android-klient-uniffi.md` — Android-клиент: мост uniffi, Compose, `bundled`-sqlite только в мобильной сборке.
+- `0012-schema-v5-chasy-sutok.md` — схема v5: гистограмма часов суток, циркадный профиль в отчёте, дашборде и приложении.

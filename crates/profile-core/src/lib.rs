@@ -110,6 +110,25 @@ impl LengthHistogram {
     }
 }
 
+/// Распределение сообщений по часам локальных суток (0–23), ADR 0012.
+/// `total` — сумма корзин: нормализация не доверяет массиву.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HourHistogram {
+    pub hours: [u32; 24],
+    pub total: u32,
+}
+
+impl HourHistogram {
+    /// Сообщение в час `hour` (0–23); значения вне диапазона отбрасываются,
+    /// чтобы битая запись не разъехалась с `total`.
+    pub fn push(&mut self, hour: u32) {
+        if let Some(slot) = self.hours.get_mut(hour as usize) {
+            *slot += 1;
+            self.total += 1;
+        }
+    }
+}
+
 /// Верхние границы первых семи корзин; восьмая — всё, что больше последней.
 /// Константа, чтобы корзины были сравнимы между версиями и запусками.
 pub const LENGTH_EDGES: [u32; 7] = [0, 20, 50, 100, 200, 500, 1000];
@@ -129,9 +148,13 @@ pub struct WindowFeatures {
     /// `None` — пар «исходящее → входящее» не было (или запись схемы v2).
     pub latency: Option<LatencyQuantiles>,
     pub length_histogram: LengthHistogram,
+    /// Часы суток локального времени автора (ADR 0012). В снапшотах до v5
+    /// поля не было — читается как пустая гистограмма.
+    #[serde(default)]
+    pub hour_histogram: HourHistogram,
 }
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 impl Default for WindowFeatures {
     fn default() -> Self {
@@ -143,6 +166,7 @@ impl Default for WindowFeatures {
             window: (0, 0),
             latency: None,
             length_histogram: LengthHistogram::default(),
+            hour_histogram: HourHistogram::default(),
         }
     }
 }
@@ -174,6 +198,9 @@ impl WindowFeatures {
             // v3-снапшот не содержал этих признаков: «нет данных», а не нули.
             self.style.ttr = 0.0;
             self.style.mean_sentence_words = 0.0;
+        }
+        if self.schema_version < 5 {
+            self.hour_histogram = HourHistogram::default();
         }
         Ok(self)
     }
@@ -276,12 +303,45 @@ mod tests {
         assert_eq!(w.style.ttr, 0.0);
         assert_eq!(w.style.mean_sentence_words, 0.0);
         assert_eq!(w.style.mean_length, 10.0);
-        // v4-запись в v3-читателе не принимается
-        let v5 = WindowFeatures {
-            schema_version: 5,
+        // запись новее текущей схемы не принимается
+        let future = WindowFeatures {
+            schema_version: SCHEMA_VERSION + 1,
             ..Default::default()
         };
-        assert!(v5.validate().is_err());
+        assert!(future.validate().is_err());
+    }
+
+    #[test]
+    fn v4_snapshot_reads_without_hour_histogram() {
+        // v4-JSON не содержит hour_histogram: поле обязано прочитаться
+        // как пустое, а не сломать разбор старого снапшота.
+        let v4 = r#"{"schema_version":4,"chat_id_hash":5,"style":{"mean_length":10.0,
+            "length_var":1.0,"punctuation_rate":0.1,"question_rate":0.2,
+            "uppercase_rate":0.3,"ttr":0.5,"mean_sentence_words":7.0},
+            "behavior":{"messages_per_day":2.0,"night_share":0.1,
+            "reply_latency_mean":60.0},"window":[0,604800],"latency":null,
+            "length_histogram":{"buckets":[0,0,0,0,0,0,0,0],"total":0}}"#;
+        let w = serde_json::from_str::<WindowFeatures>(v4)
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert_eq!(w.schema_version, 4);
+        assert_eq!(w.hour_histogram.total, 0);
+        assert_eq!(w.hour_histogram.hours, [0u32; 24]);
+        assert_eq!(w.style.ttr, 0.5);
+    }
+
+    #[test]
+    fn hour_histogram_ignores_hours_outside_the_day() {
+        let mut h = HourHistogram::default();
+        h.push(0);
+        h.push(23);
+        h.push(24);
+        h.push(u32::MAX);
+        assert_eq!(h.total, 2);
+        assert_eq!(h.total, h.hours.iter().sum::<u32>());
+        assert_eq!(h.hours[0], 1);
+        assert_eq!(h.hours[23], 1);
     }
 
     #[test]

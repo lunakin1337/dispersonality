@@ -55,6 +55,59 @@ pub fn aggregate(windows: &[WindowFeatures]) -> ProfileVector {
     }
 }
 
+/// Циркадный профиль (ADR 0012): распределение сообщений по локальным часам.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CircadianProfile {
+    /// Доля сообщений по часам 00–23. Сумма равна 1.0; на пустом входе — нули.
+    pub hours: [f64; 24],
+    /// Час с наибольшей долей; `None` — сообщений нет. При равенстве
+    /// выбирается более ранний час, чтобы результат не зависел от порядка окон.
+    pub peak_hour: Option<u32>,
+    /// Доля сообщений в 00:00–05:59 локального времени.
+    pub night_share: f64,
+    /// Сколько сообщений попало в гистограмму.
+    pub messages: u32,
+}
+
+/// Складывает гистограммы окон и переводит их в доли.
+///
+/// Ожидаются окна без пересечений по времени (так их режет конвейер): часы —
+/// это счётчики, поэтому пересекающиеся окна посчитают сообщения дважды.
+pub fn circadian(windows: &[WindowFeatures]) -> CircadianProfile {
+    let mut hours = [0u32; 24];
+    for w in windows {
+        for (slot, add) in hours.iter_mut().zip(w.hour_histogram.hours) {
+            *slot += add;
+        }
+    }
+    let total: u32 = hours.iter().sum();
+    if total == 0 {
+        return CircadianProfile {
+            hours: [0.0; 24],
+            peak_hour: None,
+            night_share: 0.0,
+            messages: 0,
+        };
+    }
+    let mut shares = [0.0f64; 24];
+    for (share, count) in shares.iter_mut().zip(hours) {
+        *share = f64::from(count) / f64::from(total);
+    }
+    let mut peak = 0usize;
+    for (hour, share) in shares.iter().enumerate() {
+        if *share > shares[peak] {
+            peak = hour;
+        }
+    }
+    let night: f64 = shares[..6].iter().sum();
+    CircadianProfile {
+        hours: shares,
+        peak_hour: Some(peak as u32),
+        night_share: night,
+        messages: total,
+    }
+}
+
 /// Профиль за период `[start, end)`.
 ///
 /// Каждое окно входит вклад пропорционально своему перекрытию с периодом:
@@ -501,5 +554,46 @@ mod tests {
         let mut series = vec![1.0; 60];
         series.extend(std::iter::repeat_n(1.05, 30));
         assert!(detect_drift(&series, &DriftConfig::default()).is_none());
+    }
+
+    #[test]
+    fn circadian_shares_sum_to_one_and_peak_is_earliest_on_tie() {
+        let mut a = window(10.0, 3.0);
+        a.hour_histogram.hours[21] = 3;
+        a.hour_histogram.hours[2] = 1;
+        a.hour_histogram.total = 4;
+        let mut b = window(10.0, 3.0);
+        b.hour_histogram.hours[21] = 4;
+        b.hour_histogram.total = 4;
+
+        let c = circadian(&[a, b]);
+        assert_eq!(c.messages, 8);
+        assert_eq!(c.peak_hour, Some(21));
+        assert!((c.hours[21] - 7.0 / 8.0).abs() < 1e-12);
+        assert!((c.hours[2] - 1.0 / 8.0).abs() < 1e-12);
+        // ночь 00–05: единственное сообщение в час 2
+        assert!((c.night_share - 1.0 / 8.0).abs() < 1e-12);
+        assert!((c.hours.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+
+        let mut tie = window(10.0, 3.0);
+        tie.hour_histogram.hours[9] = 5;
+        tie.hour_histogram.hours[5] = 5;
+        tie.hour_histogram.total = 10;
+        assert_eq!(
+            circadian(&[tie]).peak_hour,
+            Some(5),
+            "при равенстве — ранний час"
+        );
+    }
+
+    #[test]
+    fn circadian_of_empty_windows_is_no_data_not_zeros() {
+        let c = circadian(&[]);
+        assert_eq!(c.messages, 0);
+        assert_eq!(c.peak_hour, None);
+        assert_eq!(c.night_share, 0.0);
+        assert_eq!(c.hours, [0.0; 24]);
+        // окна есть, но сообщений в них нет — тот же ответ
+        assert_eq!(circadian(&[window(10.0, 0.0)]).peak_hour, None);
     }
 }

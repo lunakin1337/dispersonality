@@ -201,7 +201,10 @@ fn route(req: &Request, db: &str) -> Response {
         },
         ("GET", "/dashboard") => match current_report(db) {
             Ok(_) => match report_from_db(db) {
-                Ok(report) => Response::html(analysis::dashboard::html(&report.per_chat)),
+                Ok(report) => Response::html(analysis::dashboard::html(
+                    &report.per_chat,
+                    &report.circadian,
+                )),
                 Err(e) => Response::text(500, e.to_string()),
             },
             Err(e) => Response::text(500, e),
