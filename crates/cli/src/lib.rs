@@ -5,6 +5,8 @@
 use profile_core::{MessageEvent, WindowFeatures};
 use std::collections::{BTreeMap, HashSet};
 
+pub mod serve;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error("экспорт: {0}")]
@@ -66,6 +68,20 @@ pub use analysis::chat_reports;
 pub fn set_optout(db: &str, chat_id_hash: u64, enabled: bool) -> Result<(), CliError> {
     let store = profile::FeatureStore::open(rusqlite::Connection::open(db)?)?;
     store.set_optout(chat_id_hash, enabled)?;
+    Ok(())
+}
+
+/// Чаты, выключенные opt-out: окна у них уже удалены, но в клиенте они
+/// остаются видимыми, иначе выключить чат было бы нельзя вернуть.
+pub fn opted_out(db: &str) -> Result<Vec<u64>, CliError> {
+    let store = profile::FeatureStore::open(rusqlite::Connection::open(db)?)?;
+    Ok(store.opted_out()?)
+}
+
+/// Создаёт файл хранилища и схему, если их ещё нет: клиент можно открыть
+/// на чистой машине, до первого анализа.
+pub fn ensure_db(db: &str) -> Result<(), CliError> {
+    profile::FeatureStore::open(rusqlite::Connection::open(db)?)?;
     Ok(())
 }
 

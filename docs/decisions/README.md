@@ -31,3 +31,4 @@
 - `0007-sqlite-bez-bundled.md` — `rusqlite` без `bundled`.
 - `0008-schema-v3-okno-i-raspredeleniya.md` — схема v3: `chat_id_hash`, квантили задержки, гистограмма длины — одним подъёмом версии.
 - `0009-schema-v4-ttr-i-predlozheniya.md` — схема v4: TTR, слов на предложение, вектор из шести компонент.
+- `0010-klient-polzovatelya-na-hoste.md` — клиент пользователя: локальная страница на 127.0.0.1 без новых зависимостей.

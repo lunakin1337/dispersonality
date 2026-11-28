@@ -14,12 +14,14 @@ dispersonality — анализ собственного экспорта Telegr
   dispersonality optout <db> <chat-hash-hex> on|off
   dispersonality dashboard <db> [--out PATH]
   dispersonality bench <result.json> [--window-days N]
+  dispersonality serve [--db PATH] [--port N]
   dispersonality login [--session PATH]     (нужна сборка --features live-session)
   dispersonality watch [--session PATH]     (нужна сборка --features live-session)
 
   --window-days N   длина окна агрегации в днях (по умолчанию 7)
   --db PATH         путь к SQLite-файлу; без флага окна не сохраняются
   --out PATH        куда писать дашборд (по умолчанию dispersonality.html)
+  --port N          порт клиента пользователя на 127.0.0.1 (по умолчанию 8765)
   --session PATH    файл сессии grammers (по умолчанию dispersonality.session)
 ";
 
@@ -40,6 +42,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         Some("optout") => optout(&args[1..]),
         Some("dashboard") => dashboard(&args[1..]),
         Some("bench") => bench(&args[1..]),
+        Some("serve") => serve(&args[1..]),
+
         Some(cmd @ ("login" | "watch" | "probe")) => live(cmd, &args[1..]),
         Some("-h") | Some("--help") | None => {
             print!("{USAGE}");
@@ -129,6 +133,34 @@ fn bench(args: &[String]) -> Result<ExitCode, String> {
         elapsed.as_secs_f64() * 1000.0,
         per_sec
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn serve(args: &[String]) -> Result<ExitCode, String> {
+    let mut db = "store.db".to_string();
+    let mut port = 8765u16;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--db" => {
+                db = it
+                    .next()
+                    .ok_or_else(|| format!("--db требует путь\n\n{USAGE}"))?
+                    .clone()
+            }
+            "--port" => {
+                port = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("--port требует число\n\n{USAGE}"))?
+            }
+            other => return Err(format!("лишний аргумент `{other}`\n\n{USAGE}")),
+        }
+    }
+    cli::ensure_db(&db).map_err(|e| format!("хранилище `{db}`: {e}"))?;
+    println!("клиент пользователя: http://127.0.0.1:{port}  (хранилище: {db})");
+    println!("страница работает офлайн; остановить — Ctrl+C");
+    cli::serve::serve(&cli::serve::ServeOptions { db, port }).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
