@@ -62,6 +62,7 @@ import uniffi.dispersonality_ffi.liveClose
 import uniffi.dispersonality_ffi.liveConfigure
 import uniffi.dispersonality_ffi.liveHistory
 import uniffi.dispersonality_ffi.liveNext
+import uniffi.dispersonality_ffi.liveOpen
 import uniffi.dispersonality_ffi.livePause
 import uniffi.dispersonality_ffi.liveReport
 import uniffi.dispersonality_ffi.liveResume
@@ -185,9 +186,11 @@ private fun Client() {
 
     // После входа сразу подтягиваем диалоги на главный экран.
 
-    suspend fun loadChats() {
-        chatBusy = true
-        chatStatus = ""
+    suspend fun loadChats(quiet: Boolean = false) {
+        if (!quiet) {
+            chatBusy = true
+            chatStatus = ""
+        }
         try {
             chats = withContext(Dispatchers.IO) {
                 livePause()
@@ -197,11 +200,11 @@ private fun Client() {
                     liveResume()
                 }
             }
-            if (chats.isEmpty()) chatStatus = "диалогов не видно — нажмите «обновить»"
+            if (chats.isEmpty() && !quiet) chatStatus = "диалогов не видно — нажмите «обновить»"
         } catch (e: Exception) {
-            chatStatus = describe(e)
+            if (!quiet) chatStatus = describe(e)
         } finally {
-            chatBusy = false
+            if (!quiet) chatBusy = false
         }
     }
 
@@ -265,6 +268,7 @@ private fun Client() {
             liveStage = "listening"
             liveStatus = "слушаю новые сообщения"
             var sinceReport = 0
+            var lastAuto = 0L
             while (isActive) {
                 val event = withContext(Dispatchers.IO) {
                     runCatching { liveNext(15_000u) }.getOrNull()
@@ -277,10 +281,57 @@ private fun Client() {
                         sinceReport = 0
                         runCatching { pullLiveReport() }
                     }
+                    // Новое сообщение — тихо подтягиваем список, не чаще раза в 8 с.
+                    val now = System.currentTimeMillis()
+                    if (tab == "chats" && screen == "list" && now - lastAuto >= 8_000L) {
+                        lastAuto = now
+                        runCatching { loadChats(quiet = true) }
+                    }
                 }
             }
         }
     }
+
+    // Холодный старт: поднимаем сохранённую сессию с диска, без запроса кода.
+    // Без этого вход выглядел потерянным после каждого перезапуска (ADR 0017).
+    LaunchedEffect(Unit) {
+        val saved = livePrefs(context)
+        val savedId = saved.getString(ApiIdKey, "")?.toUIntOrNull() ?: return@LaunchedEffect
+        val savedHash = saved.getString(ApiHashKey, "")?.trim().orEmpty()
+        val savedPhone = saved.getString(PhoneKey, "")?.trim().orEmpty()
+        if (savedHash.isEmpty() || savedPhone.isEmpty()) return@LaunchedEffect
+        apiId = savedId.toString()
+        apiHash = savedHash
+        phone = savedPhone
+        liveBusy = true
+        liveStatus = "поднимаю сохранённую сессию…"
+        val opened = withContext(Dispatchers.IO) {
+            runCatching {
+                val state = liveOpen(savedId, savedHash, savedPhone, sessionPath)
+                if (state == "authorized") {
+                    liveConfigure(dbPath, days.toUInt(), tzOffsetHours())
+                }
+                state
+            }.getOrElse { describe(it as? Exception ?: Exception(it.message)) }
+        }
+        liveBusy = false
+        when (opened) {
+            "authorized" -> {
+                liveStage = "authorized"
+                liveStatus = "вход сохранён"
+                startListening()
+            }
+            "code_needed" -> {
+                liveStage = "code_needed"
+                liveStatus = "сессия истекла — попросите код заново"
+            }
+            else -> {
+                liveStage = "off"
+                liveStatus = opened
+            }
+        }
+    }
+
 
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 

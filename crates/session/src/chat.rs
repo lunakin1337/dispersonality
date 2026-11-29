@@ -14,6 +14,8 @@ pub struct ChatRow {
     pub title: String,
     pub last_text: String,
     pub last_when: i64,
+    /// Непрочитанные сообщения в чате (0, если всё прочитано).
+    pub unread: i32,
 }
 
 /// Сообщение в открытом диалоге.
@@ -36,9 +38,11 @@ mod tests {
             title: "Чат".to_string(),
             last_text: "привет".to_string(),
             last_when: 1_700_000_000,
+            unread: 3,
         };
         assert_eq!(row.last_text, "привет");
         assert_eq!(row.last_when, 1_700_000_000);
+        assert_eq!(row.unread, 3);
     }
 
     #[test]

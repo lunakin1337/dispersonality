@@ -16,9 +16,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import uniffi.dispersonality_ffi.liveBegin
 import uniffi.dispersonality_ffi.liveConfigure
 import uniffi.dispersonality_ffi.liveNext
+import uniffi.dispersonality_ffi.liveOpen
 import uniffi.dispersonality_ffi.liveOpened
 import uniffi.dispersonality_ffi.liveReport
 
@@ -89,7 +89,8 @@ class LiveService : Service() {
         val phone = prefs.getString(PhoneKey, "") ?: return false
         if (apiHash.isBlank() || phone.isBlank()) return false
         val sessionPath = File(filesDir, "telegram.session").absolutePath
-        val state = runCatching { liveBegin(apiId, apiHash, phone, sessionPath) }.getOrNull() ?: return false
+        // Без запроса кода: сервис не должен сам инициировать вход.
+        val state = runCatching { liveOpen(apiId, apiHash, phone, sessionPath) }.getOrNull() ?: return false
         if (state != "authorized") return false
         runCatching {
             liveConfigure(File(filesDir, "store.db").absolutePath, 7u, tzOffsetHours())

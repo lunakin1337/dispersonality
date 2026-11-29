@@ -38,3 +38,4 @@
 - `0014-sessiya-faylom-bez-libsql.md` — сессия Telegram хранится JSON-файлом, `libsql` из зависимостей уходит.
 - `0015-zhivaya-sessiya-na-telefone.md` — живая сессия на телефоне: `LiveFlow` в `session`, блокирующий мост uniffi, вход по коду.
 - `0016-tekst-v-interfeys-otdelnym-putem.md` — мессенджер: текст и заголовки чатов идут в интерфейс отдельным путём, мимо анализа и хранилища.
+- `0017-sessiya-perezhivaet-perezapusk.md` — вход в Telegram переживает перезапуск: `live_open` без запроса кода, flush ключа каждые 20 событий.

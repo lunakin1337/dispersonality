@@ -274,6 +274,32 @@ mod tests {
     }
 
     #[test]
+    fn auth_key_survives_reopen() {
+        let path = temp_path("authkey");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        {
+            let session = FileSession::open(&path).unwrap();
+            let mut option = session.dc_option(2).unwrap().expect("DC 2 известен");
+            option.auth_key = Some([7u8; 256]);
+            runtime.block_on(async {
+                session.set_dc_option(&option).await.unwrap();
+                session.set_home_dc_id(2).await.unwrap();
+            });
+            session.flush().unwrap();
+        }
+        let reopened = FileSession::open(&path).unwrap();
+        let option = reopened.dc_option(2).unwrap().expect("DC 2 на месте");
+        assert_eq!(
+            option.auth_key,
+            Some([7u8; 256]),
+            "ключ авторизации обязан переживать запись в файл"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
     fn channel_update_creates_then_moves_state() {
         let path = temp_path("channel");
         let session = FileSession::open(&path).unwrap();

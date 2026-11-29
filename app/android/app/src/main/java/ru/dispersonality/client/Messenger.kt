@@ -45,6 +45,7 @@ internal data class ChatEntry(
     val title: String,
     val lastText: String,
     val lastWhen: Long,
+    val unread: Int = 0,
 )
 
 /// Сообщение диалога для отрисовки (ADR 0016).
@@ -56,7 +57,7 @@ internal data class MessageEntry(
 )
 
 internal fun uniffi.dispersonality_ffi.LiveChat.toEntry() =
-    ChatEntry(key = key, title = title, lastText = lastText, lastWhen = lastWhen)
+    ChatEntry(key = key, title = title, lastText = lastText, lastWhen = lastWhen, unread = unread)
 
 internal fun uniffi.dispersonality_ffi.LiveMessage.toEntry() =
     MessageEntry(id = id, outgoing = outgoing, whenUnix = whenUnix, text = text)
@@ -210,13 +211,31 @@ private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
                 )
                 Text(clockOf(chat.lastWhen), color = Ink.copy(alpha = 0.45f), fontSize = 11.sp)
             }
-            Text(
-                chat.lastText.ifEmpty { "—" },
-                color = Ink.copy(alpha = 0.6f),
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    chat.lastText.ifEmpty { "—" },
+                    color = Ink.copy(alpha = 0.6f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (chat.unread > 0) {
+                    Box(
+                        modifier = Modifier
+                            .background(Accent, CircleShape)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (chat.unread > 99) "99+" else chat.unread.toString(),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
         }
     }
 }

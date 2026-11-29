@@ -38,6 +38,8 @@ pub struct LiveChat {
     pub title: String,
     pub last_text: String,
     pub last_when: i64,
+    /// Непрочитанные в чате, 0 — всё прочитано.
+    pub unread: i32,
 }
 
 /// Сообщение диалога для экрана мессенджера (ADR 0016).
@@ -86,6 +88,31 @@ pub fn live_begin(
     phone: String,
     session_path: String,
 ) -> Result<String, FfiError> {
+    open_live(api_id, api_hash, phone, session_path, true)
+}
+
+/// Открыть сохранённую сессию без запроса кода (ADR 0017).
+///
+/// Возвращает `"authorized"`, если ключ с диска ещё жив, и `"code_needed"`,
+/// если Telegram его не принял. Код здесь не запрашивается никогда: его
+/// просит только пользователь кнопкой через `liveBegin`.
+#[uniffi::export]
+pub fn live_open(
+    api_id: u32,
+    api_hash: String,
+    phone: String,
+    session_path: String,
+) -> Result<String, FfiError> {
+    open_live(api_id, api_hash, phone, session_path, false)
+}
+
+fn open_live(
+    api_id: u32,
+    api_hash: String,
+    phone: String,
+    session_path: String,
+    request_code: bool,
+) -> Result<String, FfiError> {
     let config = LiveConfig::from_values(&api_id.to_string(), &api_hash, &phone, &session_path)
         .map_err(FfiError::new)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -99,16 +126,20 @@ pub fn live_begin(
     let authorized = runtime
         .block_on(flow.is_authorized())
         .map_err(FfiError::new)?;
-    if !authorized {
+    let state = if authorized {
+        "authorized"
+    } else if request_code {
         runtime
             .block_on(flow.request_code())
             .map_err(FfiError::new)?;
-    }
-    let state = if authorized {
-        "authorized"
-    } else {
         "code_sent"
+    } else {
+        "code_needed"
     };
+    if authorized {
+        // Ключ жив: сразу фиксируем актуальное состояние на диск.
+        let _ = flow.flush();
+    }
     *lock()? = Some(Live {
         runtime,
         flow,
@@ -217,6 +248,11 @@ pub fn live_next(timeout_ms: u32) -> Result<Option<LiveEvent>, FfiError> {
             outgoing: event.is_outgoing,
         };
         live.events.push(event);
+        // Раз в 20 событий фиксируем состояние сессии: тогда ключ и pts
+        // переживают внезапное убийство процесса.
+        if live.events.len() % 20 == 0 {
+            let _ = live.flow.flush();
+        }
         // Держим буфер ограниченным: профиль считается по последним событиям.
         if live.events.len() > MAX_EVENTS {
             let extra = live.events.len() - MAX_EVENTS;
@@ -248,6 +284,7 @@ pub fn live_chats(limit: u32) -> Result<Vec<LiveChat>, FfiError> {
             title: row.title,
             last_text: row.last_text,
             last_when: row.last_when,
+            unread: row.unread,
         })
         .collect())
 }

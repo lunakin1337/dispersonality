@@ -35,6 +35,13 @@ class MessengerTest {
         val chat = ChatEntry(key = "Channel:42", title = "Чат", lastText = "привет", lastWhen = 1_700_000_000)
         assertEquals("Channel:42", chat.key)
         assertEquals("привет", chat.lastText)
+        assertEquals(0, chat.unread)
+    }
+
+    @Test
+    fun chatEntryCarriesUnreadCount() {
+        val chat = ChatEntry(key = "User:7", title = "Чат", lastText = "", lastWhen = 0, unread = 12)
+        assertEquals(12, chat.unread)
     }
 
     @Test

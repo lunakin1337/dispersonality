@@ -85,6 +85,8 @@ cargo run -p cli -- serve --db store.db --port 8765      # затем откры
 вкладка **«Анализ»** в нижнем меню — там вход в Telegram, импорт `result.json`
 и отчёты (ADR [0015](docs/decisions/0015-zhivaya-sessiya-na-telefone.md),
 [0016](docs/decisions/0016-tekst-v-interfeys-otdelnym-putem.md)).
+В списке чатов у непрочитанных диалогов синий кружок со счётчиком
+(`unread` из `messages.getDialogs`, у папок — сумма по вложенным чатам).
 
 Когда экран уходит в фон, слушание подхватывает foreground-сервис
 (`LiveService`, тип `dataSync`) с видимым уведомлением и кнопкой
@@ -109,6 +111,10 @@ APK: `app/android/app/build/outputs/apk/debug/app-debug.apk`, ABI `arm64-v8a`.
 В мобильную сборку `rusqlite` идёт с `bundled` — системного sqlite на Android
 нет. Сессия Telegram хранится JSON-файлом (`crates/session/src/file_session.rs`),
 поэтому `libsql` в зависимостях больше нет (ADR [0014](docs/decisions/0014-sessiya-faylom-bez-libsql.md)).
+Вход в Telegram переживает перезапуск: при холодном старте приложение открывает
+сохранённую сессию через `live_open` без запроса кода и подтверждает
+`liveOpened()`, а ключ авторизации сбрасывается на диск каждые 20 событий
+(ADR [0017](docs/decisions/0017-sessiya-perezhivaet-perezapusk.md)).
 
 ## Roadmap
 

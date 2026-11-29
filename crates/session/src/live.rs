@@ -22,6 +22,19 @@ use grammers_client::{Client, InvocationError, SenderPool, SignInError};
 /// Имя файла сессии по умолчанию (в `.gitignore`, это секрет).
 pub const DEFAULT_SESSION_FILE: &str = "dispersonality.session";
 
+/// Непрочитанные из сырого диалога: в папке — сумма по её чатам, у сообщества
+/// счётчика нет.
+fn unread_of(raw: &grammers_client::tl::enums::Dialog) -> i32 {
+    use grammers_client::tl::enums::Dialog;
+    match raw {
+        Dialog::Dialog(dialog) => dialog.unread_count,
+        Dialog::Folder(folder) => {
+            folder.unread_unmuted_messages_count + folder.unread_muted_messages_count
+        }
+        Dialog::Community(_) => 0,
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LiveError {
     #[error("нет переменной окружения {0}")]
@@ -199,6 +212,7 @@ impl LiveSession {
                 title,
                 last_text,
                 last_when,
+                unread: unread_of(&dialog.raw),
             });
         }
         Ok(rows)
