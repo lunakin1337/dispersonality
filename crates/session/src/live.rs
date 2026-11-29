@@ -561,4 +561,40 @@ mod tests {
             peer_key(PeerId::channel_unchecked(5))
         );
     }
+
+    #[test]
+    fn short_hash_is_stable_hex_and_hides_key() {
+        let a = short_hash("user:111");
+        assert_eq!(a, short_hash("user:111"));
+        assert_ne!(a, short_hash("user:222"));
+        assert_eq!(a.len(), 16);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(!a.contains(':'));
+    }
+
+    #[test]
+    fn folder_unread_is_sum_of_unmuted_and_muted() {
+        use grammers_client::tl::{enums, enums::Dialog, types};
+        let mut folder = types::DialogFolder {
+            pinned: false,
+            folder: enums::Folder::Folder(types::Folder {
+                autofill_new_broadcasts: false,
+                autofill_public_groups: false,
+                autofill_new_correspondents: false,
+                id: 1,
+                title: "работа".to_string(),
+                photo: None,
+            }),
+            peer: enums::Peer::User(types::PeerUser { user_id: 7 }),
+            top_message: 10,
+            unread_muted_peers_count: 1,
+            unread_unmuted_peers_count: 1,
+            unread_muted_messages_count: 2,
+            unread_unmuted_messages_count: 5,
+        };
+        assert_eq!(unread_of(&Dialog::Folder(folder.clone())), 7);
+        folder.unread_muted_messages_count = 0;
+        folder.unread_unmuted_messages_count = 0;
+        assert_eq!(unread_of(&Dialog::Folder(folder)), 0);
+    }
 }
