@@ -56,7 +56,6 @@ pub fn parse_export(json: &str) -> Result<Vec<MessageEvent>, ExportError> {
         .get("chats")
         .and_then(|c| c.get("list"))
         .and_then(Value::as_array)
-        .filter(|l| !l.is_empty())
     {
         list.iter().collect()
     } else if root.get("messages").and_then(Value::as_array).is_some() {
@@ -217,6 +216,12 @@ mod tests {
             parse_export("{\"foo\": 1}"),
             Err(ExportError::UnsupportedRoot)
         ));
+    }
+
+    #[test]
+    fn empty_chat_list_is_not_an_error() {
+        let events = parse_export("{\"chats\": {\"list\": []}}").unwrap();
+        assert!(events.is_empty());
     }
 
     #[test]
