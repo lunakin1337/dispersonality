@@ -1,5 +1,8 @@
 package ru.dispersonality.client
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,11 +33,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -46,7 +53,12 @@ internal data class ChatEntry(
     val lastText: String,
     val lastWhen: Long,
     val unread: Int = 0,
+    val avatar: String = "",
 )
+
+/** Открыли чат — его счётчик непрочитанных гаснет, остальные не трогаем. */
+internal fun clearUnread(chats: List<ChatEntry>, key: String): List<ChatEntry> =
+    chats.map { if (it.key == key && it.unread != 0) it.copy(unread = 0) else it }
 
 /// Сообщение диалога для отрисовки (ADR 0016).
 internal data class MessageEntry(
@@ -57,7 +69,14 @@ internal data class MessageEntry(
 )
 
 internal fun uniffi.dispersonality_ffi.LiveChat.toEntry() =
-    ChatEntry(key = key, title = title, lastText = lastText, lastWhen = lastWhen, unread = unread)
+    ChatEntry(
+        key = key,
+        title = title,
+        lastText = lastText,
+        lastWhen = lastWhen,
+        unread = unread,
+        avatar = avatar,
+    )
 
 internal fun uniffi.dispersonality_ffi.LiveMessage.toEntry() =
     MessageEntry(id = id, outgoing = outgoing, whenUnix = whenUnix, text = text)
@@ -89,18 +108,35 @@ internal fun avatarColor(key: String): Color =
 internal fun avatarLetter(title: String): String =
     title.trim().take(1).uppercase().ifEmpty { "?" }
 
+/** Фотография профиля из кэша. null — файла нет или он битый, рисуем букву. */
+internal fun avatarPhoto(path: String): Bitmap? {
+    if (path.isBlank()) return null
+    if (!File(path).isFile) return null
+    return runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+}
+
 @Composable
-internal fun Avatar(title: String, key: String, sizeDp: Int = 48) {
+internal fun Avatar(title: String, key: String, sizeDp: Int = 48, photo: String = "") {
+    val bitmap = remember(photo) { avatarPhoto(photo) }
     Box(
-        modifier = Modifier.size(sizeDp.dp).background(avatarColor(key), CircleShape),
+        modifier = Modifier.size(sizeDp.dp).clip(CircleShape).background(avatarColor(key)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            avatarLetter(title),
-            color = Ink,
-            fontSize = (sizeDp / 2.3).sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                avatarLetter(title),
+                color = Ink,
+                fontSize = (sizeDp / 2.3).sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 
@@ -197,7 +233,7 @@ private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Avatar(title = chat.title, key = chat.key)
+        Avatar(title = chat.title, key = chat.key, photo = chat.avatar)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -252,6 +288,7 @@ internal fun DialogScreen(
     onSend: () -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    avatar: String = "",
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size) {
@@ -273,7 +310,7 @@ internal fun DialogScreen(
                 fontSize = 30.sp,
                 modifier = Modifier.clickable { onBack() },
             )
-            Avatar(title = title, key = chatKey, sizeDp = 36)
+            Avatar(title = title, key = chatKey, sizeDp = 36, photo = avatar)
             Column(Modifier.weight(1f)) {
                 Text(
                     title,

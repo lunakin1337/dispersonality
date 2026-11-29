@@ -61,6 +61,7 @@ import uniffi.dispersonality_ffi.liveChats
 import uniffi.dispersonality_ffi.liveClose
 import uniffi.dispersonality_ffi.liveConfigure
 import uniffi.dispersonality_ffi.liveHistory
+import uniffi.dispersonality_ffi.liveMarkRead
 import uniffi.dispersonality_ffi.liveNext
 import uniffi.dispersonality_ffi.liveOpen
 import uniffi.dispersonality_ffi.livePause
@@ -195,7 +196,8 @@ private fun Client() {
             chats = withContext(Dispatchers.IO) {
                 livePause()
                 try {
-                    liveChats(60u).map { it.toEntry() }
+                    liveChats(60u, File(context.cacheDir, "avatars").absolutePath)
+                        .map { it.toEntry() }
                 } finally {
                     liveResume()
                 }
@@ -208,9 +210,11 @@ private fun Client() {
         }
     }
 
-    suspend fun loadHistory(key: String) {
-        chatBusy = true
-        chatStatus = ""
+    suspend fun loadHistory(key: String, quiet: Boolean = false) {
+        if (!quiet) {
+            chatBusy = true
+            chatStatus = ""
+        }
         try {
             messages = withContext(Dispatchers.IO) {
                 livePause()
@@ -221,9 +225,25 @@ private fun Client() {
                 }
             }
         } catch (e: Exception) {
-            chatStatus = describe(e)
+            if (!quiet) chatStatus = describe(e)
         } finally {
-            chatBusy = false
+            if (!quiet) chatBusy = false
+        }
+    }
+
+    // Открыли чат — значит прочитали. Гасим кружок сразу, а Telegram
+    // оповещаем в фоне: остальные клиенты увидят то же самое.
+    suspend fun markRead(key: String) {
+        chats = clearUnread(chats, key)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                livePause()
+                try {
+                    liveMarkRead(key)
+                } finally {
+                    liveResume()
+                }
+            }
         }
     }
 
@@ -269,6 +289,7 @@ private fun Client() {
             liveStatus = "слушаю новые сообщения"
             var sinceReport = 0
             var lastAuto = 0L
+            var lastDialog = 0L
             while (isActive) {
                 val event = withContext(Dispatchers.IO) {
                     runCatching { liveNext(15_000u) }.getOrNull()
@@ -286,6 +307,12 @@ private fun Client() {
                     if (tab == "chats" && screen == "list" && now - lastAuto >= 8_000L) {
                         lastAuto = now
                         runCatching { loadChats(quiet = true) }
+                    }
+                    // Открытый диалог тоже сам догоняет новые сообщения,
+                    // не чаще раза в 4 с — иначе композер мигал бы.
+                    if (tab == "chats" && screen == "dialog" && now - lastDialog >= 4_000L) {
+                        lastDialog = now
+                        runCatching { loadHistory(openKey, quiet = true) }
                     }
                 }
             }
@@ -406,6 +433,7 @@ private fun Client() {
                 DialogScreen(
                     title = openTitle,
                     chatKey = openKey,
+                    avatar = chats.firstOrNull { it.key == openKey }?.avatar ?: "",
                     messages = messages,
                     draft = draft,
                     onDraft = { draft = it },
@@ -438,7 +466,10 @@ private fun Client() {
                         messages = emptyList()
                         chatStatus = ""
                         screen = "dialog"
-                        scope.launch { loadHistory(chat.key) }
+                        scope.launch {
+                            markRead(chat.key)
+                            loadHistory(chat.key)
+                        }
                     },
                     onLogin = { tab = "analysis" },
                 )

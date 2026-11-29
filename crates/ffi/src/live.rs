@@ -40,6 +40,8 @@ pub struct LiveChat {
     pub last_when: i64,
     /// Непрочитанные в чате, 0 — всё прочитано.
     pub unread: i32,
+    /// Путь к скачанной фотографии профиля; пусто — буква.
+    pub avatar: String,
 }
 
 /// Сообщение диалога для экрана мессенджера (ADR 0016).
@@ -270,12 +272,21 @@ pub fn live_opened() -> bool {
 
 /// Список диалогов с последним сообщением — первый экран мессенджера.
 #[uniffi::export]
-pub fn live_chats(limit: u32) -> Result<Vec<LiveChat>, FfiError> {
+pub fn live_chats(limit: u32, avatar_dir: String) -> Result<Vec<LiveChat>, FfiError> {
     let mut guard = lock()?;
     let live = opened(&mut guard)?;
+    // Пустая строка — не качаем фотографии вовсе (экономия трафика).
+    let dir = if avatar_dir.trim().is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(avatar_dir.trim()))
+    };
     let rows = live
         .runtime
-        .block_on(live.flow.chats(limit.clamp(1, MAX_CHATS) as usize))
+        .block_on(
+            live.flow
+                .chats(limit.clamp(1, MAX_CHATS) as usize, dir.as_deref()),
+        )
         .map_err(FfiError::new)?;
     Ok(rows
         .into_iter()
@@ -285,6 +296,7 @@ pub fn live_chats(limit: u32) -> Result<Vec<LiveChat>, FfiError> {
             last_text: row.last_text,
             last_when: row.last_when,
             unread: row.unread,
+            avatar: row.avatar,
         })
         .collect())
 }
@@ -311,6 +323,17 @@ pub fn live_send(key: String, text: String) -> Result<LiveMessage, FfiError> {
         .block_on(live.flow.send_text(&key, &text))
         .map_err(FfiError::new)?;
     Ok(message_record(sent))
+}
+
+/// Отметить диалог прочитанным (открыли чат). Ошибка не критична: счётчик
+/// всё равно гасится на экране.
+#[uniffi::export]
+pub fn live_mark_read(key: String) -> Result<(), FfiError> {
+    let mut guard = lock()?;
+    let live = opened(&mut guard)?;
+    live.runtime
+        .block_on(live.flow.mark_read(&key))
+        .map_err(FfiError::new)
 }
 
 fn message_record(message: session::chat::ChatMessage) -> LiveMessage {

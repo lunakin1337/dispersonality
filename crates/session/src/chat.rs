@@ -16,6 +16,8 @@ pub struct ChatRow {
     pub last_when: i64,
     /// Непрочитанные сообщения в чате (0, если всё прочитано).
     pub unread: i32,
+    /// Путь к скачанной фотографии профиля; пусто — рисуем букву.
+    pub avatar: String,
 }
 
 /// Сообщение в открытом диалоге.
@@ -39,6 +41,7 @@ mod tests {
             last_text: "привет".to_string(),
             last_when: 1_700_000_000,
             unread: 3,
+            avatar: String::new(),
         };
         assert_eq!(row.last_text, "привет");
         assert_eq!(row.last_when, 1_700_000_000);

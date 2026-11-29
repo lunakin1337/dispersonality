@@ -140,6 +140,28 @@ pub fn peer_key(id: PeerId) -> String {
     format!("{:?}:{}", id.kind(), id.bare_id_unchecked())
 }
 
+/// Короткий стабильный хеш ключа для имени файла кэша: без спецсимволов и
+/// без утечки самого ключа в имя.
+fn short_hash(key: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Есть ли у пира фотография вообще (пустое фото = ничего не качаем).
+fn has_photo(peer: &grammers_client::peer::Peer) -> bool {
+    use grammers_client::peer::Peer;
+    match peer {
+        Peer::User(user) => user.photo().is_some(),
+        Peer::Group(group) => group.photo().is_some(),
+        Peer::Channel(channel) => channel.photo().is_some(),
+        Peer::Community(community) => community.photo().is_some(),
+    }
+}
+
 pub struct LiveSession {
     client: Client,
     store: Arc<crate::file_session::FileSession>,
@@ -185,7 +207,11 @@ impl LiveSession {
     /// Список диалогов с текстом последнего сообщения (ADR 0016).
     /// Заодно заполняет карту «ключ → PeerRef»: без неё историю и отправку
     /// не сделать, а разбирать ключ обратно в пир — хрупко.
-    pub async fn chats(&mut self, limit: usize) -> Result<Vec<ChatRow>, LiveError> {
+    pub async fn chats(
+        &mut self,
+        limit: usize,
+        avatar_dir: Option<&std::path::Path>,
+    ) -> Result<Vec<ChatRow>, LiveError> {
         use grammers_client::peer::Peer;
         let mut rows = Vec::new();
         let mut dialogs = self.client.iter_dialogs();
@@ -196,11 +222,17 @@ impl LiveSession {
             let peer = dialog.peer().clone();
             let key = peer_key(peer.id());
             self.peers.insert(key.clone(), dialog.peer_ref());
-            let title = match peer {
+            let title = match &peer {
                 Peer::Community(community) => community.title().to_string(),
                 Peer::Channel(channel) => channel.title().to_string(),
                 Peer::Group(group) => group.title().unwrap_or_default().to_string(),
                 Peer::User(user) => user.first_name().unwrap_or_default().to_string(),
+            };
+            let avatar = match avatar_dir {
+                Some(dir) if has_photo(&peer) => {
+                    self.avatar_for(dialog.peer_ref(), &key, dir).await
+                }
+                _ => String::new(),
             };
             let title = if title.is_empty() { key.clone() } else { title };
             let (last_text, last_when) = match dialog.last_message.as_ref() {
@@ -213,9 +245,36 @@ impl LiveSession {
                 last_text,
                 last_when,
                 unread: unread_of(&dialog.raw),
+                avatar,
             });
         }
         Ok(rows)
+    }
+
+    /// Скачать фотографию профиля в кэш. Имя файла — хеш ключа, так что
+    /// второй список показывается уже без сети. Ошибки не валят список:
+    /// без картинки останется буква.
+    async fn avatar_for(
+        &self,
+        peer: grammers_session::types::PeerRef,
+        key: &str,
+        dir: &std::path::Path,
+    ) -> String {
+        let path = dir.join(format!("{}.jpg", short_hash(key)));
+        if path.exists() {
+            return path.display().to_string();
+        }
+        let mut photos = self.client.iter_profile_photos(peer);
+        match photos.next().await {
+            Ok(Some(photo)) => {
+                let _ = tokio::fs::create_dir_all(dir).await;
+                match self.client.download_media(&photo, &path).await {
+                    Ok(()) => path.display().to_string(),
+                    Err(_) => String::new(),
+                }
+            }
+            _ => String::new(),
+        }
     }
 
     /// История открытого диалога: старые сверху, чтобы пузыри шли как в чате.
@@ -243,6 +302,14 @@ impl LiveSession {
         let peer = *self.peers.get(key).ok_or(LiveError::UnknownChat)?;
         let message = self.client.send_message(peer, trimmed).await?;
         Ok(chat_message(&message))
+    }
+
+    /// Отметить диалог прочитанным: счётчик гаснет и у остальных клиентов.
+    /// Вызывается при открытии чата — как в любом мессенджере.
+    pub async fn mark_read(&mut self, key: &str) -> Result<(), LiveError> {
+        let peer = *self.peers.get(key).ok_or(LiveError::UnknownChat)?;
+        self.client.mark_as_read(peer).await?;
+        Ok(())
     }
 
     /// Проверка живого соединения без логина: MTProto-хендшейк и RPC.
@@ -393,8 +460,12 @@ impl LiveFlow {
     }
 
     /// Список диалогов для экрана чатов (ADR 0016).
-    pub async fn chats(&mut self, limit: usize) -> Result<Vec<ChatRow>, LiveError> {
-        self.session.chats(limit).await
+    pub async fn chats(
+        &mut self,
+        limit: usize,
+        avatar_dir: Option<&std::path::Path>,
+    ) -> Result<Vec<ChatRow>, LiveError> {
+        self.session.chats(limit, avatar_dir).await
     }
 
     /// История открытого диалога.
@@ -409,6 +480,11 @@ impl LiveFlow {
     /// Отправка текста в открытый диалог.
     pub async fn send_text(&mut self, key: &str, text: &str) -> Result<ChatMessage, LiveError> {
         self.session.send_text(key, text).await
+    }
+
+    /// Отметить диалог прочитанным при открытии.
+    pub async fn mark_read(&mut self, key: &str) -> Result<(), LiveError> {
+        self.session.mark_read(key).await
     }
 }
 
