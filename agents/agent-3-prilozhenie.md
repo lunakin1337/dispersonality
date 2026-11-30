@@ -1,7 +1,7 @@
 # Агент 3 — Приложение
 
-Владеет: `app/`.
-Читать до первой команды: `AGENTS.md`, ADR 0003 (схема), 0004 (UI-стек), 0005 (ToS), заметку по палитре `docs/skills/design-theme.md`.
+Владеет: `app/android`, `crates/ffi`.
+Читать до первой команды: `AGENTS.md`, ADR 0004 (UI-стек), 0005 (ToS), 0016 (текст отдельным путём), 0020 (VK Music), заметку по палитре `docs/skills/design-theme.md`.
 Источник этого брифа: `docs/skills/agent-3-prilozhenie.md` — при его правке обновить и этот файл.
 
 ## Задача

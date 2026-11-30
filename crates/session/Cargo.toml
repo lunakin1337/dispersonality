@@ -10,15 +10,14 @@ live-session = [
     "dep:grammers-client",
     "dep:grammers-session",
     "dep:tokio",
-    "dep:serde",
 ]
 
 [dependencies]
-profile-core = { path = "../profile-core" }
-blake3 = { workspace = true }
-serde = { workspace = true, optional = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# VK Music (ADR 0020): HTTPS с rustls, без нативных библиотек — собирается под Android.
+ureq = { version = "2.12", default-features = true }
 # ADR 0001: grammers из Codeberg, пин на конкретную ревизию.
 grammers-client = { git = "https://codeberg.org/Lonami/grammers", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd", optional = true }
 # Клиент тянет session без дефолтных фич; хранилище — своё, файловое.

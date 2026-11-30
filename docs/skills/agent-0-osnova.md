@@ -1,4 +1,4 @@
-# Агент 0 — Основа (владелец `crates/session`, `crates/profile-core`)
+# Агент 0 — Основа (владелец `crates/session`, `crates/cli`)
 
 ## Задача
 

@@ -13,11 +13,5 @@ path = "src/main.rs"
 live-session = ["session/live-session", "dep:tokio"]
 
 [dependencies]
-profile-core = { path = "../profile-core" }
-features = { path = "../features" }
 session = { path = "../session" }
-profile = { path = "../profile" }
-analysis = { path = "../analysis" }
-rusqlite = { workspace = true }
-thiserror = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }

@@ -40,3 +40,5 @@
 - `0016-tekst-v-interfeys-otdelnym-putem.md` — мессенджер: текст и заголовки чатов идут в интерфейс отдельным путём, мимо анализа и хранилища.
 - `0017-sessiya-perezhivaet-perezapusk.md` — вход в Telegram переживает перезапуск: `live_open` без запроса кода, flush ключа каждые 20 событий.
 - `0018-avatary-v-keshe-telefona.md` — фотографии профиля качаются в кэш телефона под хешем ключа, без имён чатов в именах файлов.
+- `0019-analitika-v-otdelnom-proekte.md` — аналитика вынесена в отдельный проект; здесь остаётся Telegram-клиент.
+- `0020-vk-music-potokom.md` — VK Music: OAuth в WebView, токен на телефоне, стриминг ExoPlayer без скачивания.

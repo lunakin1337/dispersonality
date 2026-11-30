@@ -1,7 +1,7 @@
 # Агент 0 — Основа
 
-Владеет: `crates/session`, `crates/profile-core`.
-Читать до первой команды: `AGENTS.md`, ADR 0001 (grammers), 0003 (схема), 0005 (ToS).
+Владеет: `crates/session`, `crates/cli`.
+Читать до первой команды: `AGENTS.md`, ADR 0001 (grammers), 0005 (ToS), 0016 (текст отдельным путём), 0020 (VK Music потоком).
 Источник этого брифа: `docs/skills/agent-0-osnova.md` — при его правке обновить и этот файл.
 
 ## Задача

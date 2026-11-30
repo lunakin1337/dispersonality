@@ -16,18 +16,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import uniffi.dispersonality_ffi.liveConfigure
 import uniffi.dispersonality_ffi.liveNext
 import uniffi.dispersonality_ffi.liveOpen
 import uniffi.dispersonality_ffi.liveOpened
-import uniffi.dispersonality_ffi.liveReport
 
 /**
- * Фоновое слушание Telegram: пока экран закрыт, сервис держит подключение
- * и копит события в памяти ядра, чтобы профиль не отставал.
+ * Фоновое слушание Telegram: пока экран закрыт, сервис держит подключение.
  *
- * Текст сообщений здесь не читается вовсе: `liveNext` отдаёт хеш, длину и
- * время (ADR 0016). Уведомление показывает только счётчик.
+ * Текст сообщений здесь не читается вовсе: `liveNext` говорит только «что-то
+ * пришло» (ADR 0016). Уведомление показывает счётчик за сессию.
  */
 class LiveService : Service() {
 
@@ -65,17 +62,12 @@ class LiveService : Service() {
             return
         }
         var caught = 0
-        var sinceReport = 0
         while (currentCoroutineContext().isActive) {
-            val event = runCatching { liveNext(15_000u) }.getOrNull() ?: continue
+            val arrived = runCatching { liveNext(15_000u) }.getOrNull() ?: continue
+            if (!arrived) continue
             caught += 1
-            sinceReport += 1
             if (caught % 3 == 0) {
                 notify(caught)
-            }
-            if (sinceReport >= 20) {
-                sinceReport = 0
-                runCatching { liveReport() }
             }
         }
     }
@@ -91,11 +83,7 @@ class LiveService : Service() {
         val sessionPath = File(filesDir, "telegram.session").absolutePath
         // Без запроса кода: сервис не должен сам инициировать вход.
         val state = runCatching { liveOpen(apiId, apiHash, phone, sessionPath) }.getOrNull() ?: return false
-        if (state != "authorized") return false
-        runCatching {
-            liveConfigure(File(filesDir, "store.db").absolutePath, 7u, tzOffsetHours())
-        }
-        return true
+        return state == "authorized"
     }
 
     private fun ensureChannel() {

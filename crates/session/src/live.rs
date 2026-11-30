@@ -4,8 +4,6 @@
 //! не покрыты юнит-тестами: проверка — только на запасном аккаунте.
 
 use crate::chat::{ChatMessage, ChatRow};
-use crate::{hash_id, normalize_with};
-use profile_core::{AttachmentKind, MessageEvent};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -368,15 +366,12 @@ impl LiveSession {
         Ok(self.client.stream_updates(updates, config).await?)
     }
 
-    /// Ближайшее обновление-сообщение, уже нормализованное в `MessageEvent`.
-    pub async fn next_event(stream: &mut UpdateStream) -> Result<Option<MessageEvent>, LiveError> {
+    /// Ближайшее обновление-сообщение: `true` — что-то пришло, пора
+    /// перечитать список чатов или открытый диалог. Содержимое не выходит.
+    pub async fn next_event(stream: &mut UpdateStream) -> Result<bool, LiveError> {
         loop {
             match stream.next().await? {
-                Update::NewMessage(m) => {
-                    if let Some(event) = event_from_message(&m) {
-                        return Ok(Some(event));
-                    }
-                }
+                Update::NewMessage(_) => return Ok(true),
                 _ => continue,
             }
         }
@@ -437,20 +432,17 @@ impl LiveFlow {
     }
 
     /// Ближайшее сообщение или `None`, если за `timeout` ничего не пришло.
-    pub async fn next_event(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<Option<MessageEvent>, LiveError> {
+    pub async fn next_event(&mut self, timeout: Duration) -> Result<bool, LiveError> {
         if self.stream.is_none() {
             self.stream = Some(self.session.stream().await?);
         }
         let stream = match self.stream.as_mut() {
             Some(stream) => stream,
-            None => return Ok(None),
+            None => return Ok(false),
         };
         match tokio::time::timeout(timeout, LiveSession::next_event(stream)).await {
             Ok(result) => result,
-            Err(_) => Ok(None),
+            Err(_) => Ok(false),
         }
     }
 
@@ -486,22 +478,6 @@ impl LiveFlow {
     pub async fn mark_read(&mut self, key: &str) -> Result<(), LiveError> {
         self.session.mark_read(key).await
     }
-}
-
-/// Сообщение grammers → событие без текста. `None` для сообщений без
-/// отправителя и сервисных.
-pub fn event_from_message(m: &Message) -> Option<MessageEvent> {
-    let sender = m.sender_id()?;
-    normalize_with(
-        m.text(),
-        hash_id(&peer_key(m.peer_id())),
-        i64::from(m.id()),
-        hash_id(&peer_key(sender)),
-        m.date().as_second(),
-        m.outgoing(),
-        AttachmentKind::None,
-    )
-    .ok()
 }
 
 /// Сообщение grammers → строка диалога для интерфейса (ADR 0016).

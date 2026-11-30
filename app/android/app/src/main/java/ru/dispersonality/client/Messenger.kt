@@ -20,8 +20,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,10 +106,10 @@ internal fun clockOf(epochSeconds: Long, nowMillis: Long = System.currentTimeMil
 private val AvatarColors = listOf(
     Color(0xFF2E6BE6),
     Color(0xFF3AA76D),
-    Color(0xFFE0A82E),
-    Color(0xFFE0662E),
-    Color(0xFF8E5BD9),
-    Color(0xFF2AA6A6),
+    Color(0xFFB98A1F),
+    Color(0xFFC25A2B),
+    Color(0xFF7C4FD0),
+    Color(0xFF1F8C8C),
 )
 
 internal fun avatarColor(key: String): Color =
@@ -159,67 +169,67 @@ internal fun ChatListScreen(
         }
     }
     Column(Modifier.fillMaxSize().background(Bg)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "dispersonality",
-                color = Ink,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                if (busy) "…" else "⟳",
-                color = Accent,
-                fontSize = 22.sp,
-                modifier = Modifier.clickable(enabled = !busy) { onRefresh() },
-            )
-        }
+        ScreenHeader(
+            title = "Чаты",
+            subtitle = if (offline) "Telegram не подключён" else "Telegram · ${chats.size} диалогов",
+            action = {
+                IconAction(
+                    icon = Icons.Filled.Refresh,
+                    description = "Обновить список",
+                    onClick = onRefresh,
+                    enabled = !busy && !offline,
+                )
+            },
+        )
+
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             singleLine = true,
-            placeholder = { Text("Поиск", fontSize = 14.sp) },
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            leadingIcon = {
+                Icon(Icons.Filled.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(18.dp))
+            },
+            placeholder = { Text("Поиск по чатам", fontSize = 14.sp) },
+            shape = RoundedCornerShape(Radius.field),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Gap.l),
         )
-        if (offline) {
-            Surface(
-                color = Accent.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().padding(16.dp).clickable(onClick = onLogin),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Войти в Telegram", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "чаты появятся здесь после входа по номеру",
-                        color = Ink.copy(alpha = 0.65f),
-                        fontSize = 13.sp,
-                    )
-                }
-            }
-        }
-        if (shown.isEmpty() && !offline) {
-            Text(
-                if (busy) "загружаю диалоги…" else "Пока пусто — нажмите ⟳ наверху.",
-                color = Ink.copy(alpha = 0.55f),
-                fontSize = 13.sp,
-                modifier = Modifier.padding(16.dp),
+
+        when {
+            offline -> EmptyState(
+                icon = Icons.Outlined.ChatBubbleOutline,
+                title = "Здесь будут ваши чаты",
+                body = "Подключите Telegram по номеру телефона — переписка откроется здесь же, на телефоне.",
+                actionLabel = "Подключить Telegram",
+                onAction = onLogin,
             )
-        }
-        LazyColumn(Modifier.weight(1f)) {
-            items(shown, key = { it.key }) { chat ->
-                ChatLine(chat) { onOpen(chat) }
+
+            busy && chats.isEmpty() -> LoadingRows()
+
+            shown.isEmpty() && query.isNotBlank() -> EmptyState(
+                icon = Icons.Filled.Search,
+                title = "Ничего не нашлось",
+                body = "Другой запрос или очистите строку поиска.",
+            )
+
+            shown.isEmpty() -> EmptyState(
+                icon = Icons.Outlined.ChatBubbleOutline,
+                title = "Диалогов пока нет",
+                body = "Если вы только что вошли, подождите пару секунд и обновите список.",
+                actionLabel = "Обновить",
+                onAction = onRefresh,
+            )
+
+            else -> LazyColumn(Modifier.weight(1f)) {
+                items(shown, key = { it.key }) { chat -> ChatLine(chat) { onOpen(chat) } }
             }
         }
+
         if (status.isNotEmpty()) {
             Text(
                 status,
-                color = Second,
+                color = Warn,
                 fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = Gap.l, vertical = Gap.s),
             )
         }
     }
@@ -229,9 +239,9 @@ internal fun ChatListScreen(
 private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = Gap.l, vertical = Gap.m),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Gap.m),
     ) {
         Avatar(title = chat.title, key = chat.key, photo = chat.avatar)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -245,12 +255,12 @@ private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(clockOf(chat.lastWhen), color = Ink.copy(alpha = 0.45f), fontSize = 11.sp)
+                Text(clockOf(chat.lastWhen), color = Muted, fontSize = 11.sp)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 Text(
                     chat.lastText.ifEmpty { "—" },
-                    color = Ink.copy(alpha = 0.6f),
+                    color = Muted,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -265,9 +275,9 @@ private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
                     ) {
                         Text(
                             if (chat.unread > 99) "99+" else chat.unread.toString(),
-                            color = Color.White,
+                            color = Bg,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
@@ -300,15 +310,14 @@ internal fun DialogScreen(
         Row(
             modifier = Modifier.fillMaxWidth()
                 .background(Ink.copy(alpha = 0.04f))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = Gap.s, vertical = Gap.s),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Gap.s),
         ) {
-            Text(
-                "‹",
-                color = Accent,
-                fontSize = 30.sp,
-                modifier = Modifier.clickable { onBack() },
+            IconAction(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                description = "Назад к чатам",
+                onClick = onBack,
             )
             Avatar(title = title, key = chatKey, sizeDp = 36, photo = avatar)
             Column(Modifier.weight(1f)) {
@@ -322,51 +331,56 @@ internal fun DialogScreen(
                 )
                 Text(
                     if (busy) "обновляю…" else "Telegram",
-                    color = Ink.copy(alpha = 0.5f),
+                    color = Muted,
                     fontSize = 11.sp,
                 )
             }
-            Text(
-                "⟳",
-                color = Accent,
-                fontSize = 20.sp,
-                modifier = Modifier.clickable(enabled = !busy) { onRefresh() },
+            IconAction(
+                icon = Icons.Filled.Refresh,
+                description = "Обновить историю",
+                onClick = onRefresh,
+                enabled = !busy,
             )
         }
+
         if (busy && messages.isEmpty()) {
-            Text(
-                "читаю историю…",
-                color = Ink.copy(alpha = 0.55f),
-                fontSize = 13.sp,
-                modifier = Modifier.padding(16.dp),
+            LoadingRows(rows = 5)
+        } else if (messages.isEmpty()) {
+            EmptyState(
+                icon = Icons.Outlined.ChatBubbleOutline,
+                title = "Сообщений пока нет",
+                body = "Напишите первым — сообщение уйдёт в Telegram.",
             )
         }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(vertical = 10.dp),
+            contentPadding = PaddingValues(vertical = Gap.m),
         ) {
             items(messages, key = { it.id }) { message -> Bubble(message) }
         }
+
         if (status.isNotEmpty()) {
             Text(
                 status,
-                color = Second,
+                color = Warn,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
             )
         }
+
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = Gap.s),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Gap.s),
         ) {
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraft,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Сообщение") },
+                placeholder = { Text("Сообщение", fontSize = 14.sp) },
                 maxLines = 5,
                 shape = RoundedCornerShape(22.dp),
             )
@@ -374,11 +388,16 @@ internal fun DialogScreen(
                 onClick = onSend,
                 enabled = !busy && draft.isNotBlank(),
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Accent,
+                    contentColor = Bg,
+                    disabledContainerColor = Accent.copy(alpha = 0.3f),
+                    disabledContentColor = Bg.copy(alpha = 0.5f),
+                ),
                 modifier = Modifier.size(48.dp),
                 contentPadding = PaddingValues(0.dp),
             ) {
-                Text("➤", color = Ink, fontSize = 16.sp)
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить", modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -391,7 +410,7 @@ private fun Bubble(message: MessageEntry) {
         horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
     ) {
         Surface(
-            color = if (message.outgoing) Accent.copy(alpha = 0.28f) else Ink.copy(alpha = 0.08f),
+            color = if (message.outgoing) Accent.copy(alpha = 0.28f) else Ink.copy(alpha = 0.07f),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.widthIn(max = 310.dp),
         ) {
@@ -400,38 +419,64 @@ private fun Bubble(message: MessageEntry) {
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(message.text.ifEmpty { "—" }, color = Ink, fontSize = 15.sp, lineHeight = 20.sp)
                 Text(
-                    clockOf(message.whenUnix) + if (message.outgoing) " ✓✓" else "",
-                    color = Ink.copy(alpha = 0.45f),
-                    fontSize = 10.sp,
+                    message.text.ifEmpty { "—" },
+                    color = Ink,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(clockOf(message.whenUnix), color = Muted, fontSize = 10.sp)
+                    if (message.outgoing) {
+                        Icon(
+                            Icons.Filled.DoneAll,
+                            contentDescription = "Отправлено",
+                            tint = Muted,
+                            modifier = Modifier.size(13.dp).padding(start = 3.dp),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-/** Нижнее меню: чаты — главный экран, анализ — отдельная вкладка. */
+/** Нижнее меню: два раздела — переписка и музыка. */
 @Composable
 internal fun BottomBar(tab: String, onTab: (String) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth()
-            .background(Ink.copy(alpha = 0.05f))
-            .padding(vertical = 8.dp),
+            .background(Panel)
+            .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        TabItem("▤  Чаты", tab == "chats") { onTab("chats") }
-        TabItem("◧  Анализ", tab == "analysis") { onTab("analysis") }
+        TabItem("Чаты", Icons.Outlined.ChatBubbleOutline, tab == "chats") { onTab("chats") }
+        TabItem("Музыка", Icons.Outlined.LibraryMusic, tab == "music") { onTab("music") }
     }
 }
 
 @Composable
-private fun TabItem(label: String, active: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
-        color = if (active) Accent else Ink.copy(alpha = 0.5f),
-        fontSize = 14.sp,
-        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 28.dp, vertical = 6.dp),
-    )
+private fun TabItem(label: String, icon: ImageVector, active: Boolean, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Radius.field))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 28.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (active) Accent else Muted,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(
+            label,
+            color = if (active) Accent else Muted,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+        )
+    }
 }
