@@ -2,9 +2,11 @@ package ru.dispersonality.client
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,8 +14,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,16 +29,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +57,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,7 +76,11 @@ internal data class ChatEntry(
     val lastWhen: Long,
     val unread: Int = 0,
     val avatar: String = "",
-)
+    val kind: String = "",
+    val username: String = "",
+) {
+    val isUser: Boolean get() = kind == "user"
+}
 
 /** Открыли чат — его счётчик непрочитанных гаснет, остальные не трогаем. */
 internal fun clearUnread(chats: List<ChatEntry>, key: String): List<ChatEntry> =
@@ -76,6 +92,7 @@ internal data class MessageEntry(
     val outgoing: Boolean,
     val whenUnix: Long,
     val text: String,
+    val hasPhoto: Boolean = false,
 )
 
 internal fun uniffi.dispersonality_ffi.LiveChat.toEntry() =
@@ -86,10 +103,18 @@ internal fun uniffi.dispersonality_ffi.LiveChat.toEntry() =
         lastWhen = lastWhen,
         unread = unread,
         avatar = avatar,
+        kind = kind,
+        username = username,
     )
 
 internal fun uniffi.dispersonality_ffi.LiveMessage.toEntry() =
-    MessageEntry(id = id, outgoing = outgoing, whenUnix = whenUnix, text = text)
+    MessageEntry(
+        id = id,
+        outgoing = outgoing,
+        whenUnix = whenUnix,
+        text = text,
+        hasPhoto = hasPhoto,
+    )
 
 private val ClockFormat = DateTimeFormatter.ofPattern("HH:mm")
 private val DayFormat = DateTimeFormatter.ofPattern("dd.MM")
@@ -159,6 +184,9 @@ internal fun ChatListScreen(
     onRefresh: () -> Unit,
     onOpen: (ChatEntry) -> Unit,
     onLogin: () -> Unit,
+    onMenu: () -> Unit,
+    onProfile: (ChatEntry) -> Unit,
+    onRead: (ChatEntry) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     val shown = if (query.isBlank()) {
@@ -172,6 +200,13 @@ internal fun ChatListScreen(
         ScreenHeader(
             title = "Чаты",
             subtitle = if (offline) "Telegram не подключён" else "Telegram · ${chats.size} диалогов",
+            leading = {
+                IconAction(
+                    icon = Icons.Filled.Menu,
+                    description = "Меню",
+                    onClick = onMenu,
+                )
+            },
             action = {
                 IconAction(
                     icon = Icons.Filled.Refresh,
@@ -220,7 +255,14 @@ internal fun ChatListScreen(
             )
 
             else -> LazyColumn(Modifier.weight(1f)) {
-                items(shown, key = { it.key }) { chat -> ChatLine(chat) { onOpen(chat) } }
+                items(shown, key = { it.key }) { chat ->
+                    ChatLine(
+                        chat = chat,
+                        onClick = { onOpen(chat) },
+                        onProfile = { onProfile(chat) },
+                        onRead = { onRead(chat) },
+                    )
+                }
             }
         }
 
@@ -235,53 +277,73 @@ internal fun ChatListScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatLine(chat: ChatEntry, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
-            .padding(horizontal = Gap.l, vertical = Gap.m),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Gap.m),
-    ) {
-        Avatar(title = chat.title, key = chat.key, photo = chat.avatar)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    chat.title,
-                    color = Ink,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(clockOf(chat.lastWhen), color = Muted, fontSize = 11.sp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                Text(
-                    chat.lastText.ifEmpty { "—" },
-                    color = Muted,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (chat.unread > 0) {
-                    Box(
-                        modifier = Modifier
-                            .background(Accent, CircleShape)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (chat.unread > 99) "99+" else chat.unread.toString(),
-                            color = Bg,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+private fun ChatLine(
+    chat: ChatEntry,
+    onClick: () -> Unit,
+    onProfile: () -> Unit,
+    onRead: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = { menu = true })
+                .padding(horizontal = Gap.l, vertical = Gap.m),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Gap.m),
+        ) {
+            Avatar(title = chat.title, key = chat.key, photo = chat.avatar)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        chat.title,
+                        color = Ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(clockOf(chat.lastWhen), color = Muted, fontSize = 11.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                    Text(
+                        chat.lastText.ifEmpty { "—" },
+                        color = Muted,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (chat.unread > 0) {
+                        Box(
+                            modifier = Modifier
+                                .background(Accent, CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (chat.unread > 99) "99+" else chat.unread.toString(),
+                                color = Bg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text("Профиль") },
+                onClick = { menu = false; onProfile() },
+            )
+            DropdownMenuItem(
+                text = { Text("Отметить прочитанным") },
+                onClick = { menu = false; onRead() },
+            )
         }
     }
 }
@@ -298,6 +360,10 @@ internal fun DialogScreen(
     onSend: () -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onReply: (MessageEntry) -> Unit,
+    onDelete: (MessageEntry) -> Unit,
+    onPhoto: suspend (Int) -> String?,
     avatar: String = "",
 ) {
     val listState = rememberLazyListState()
@@ -320,7 +386,10 @@ internal fun DialogScreen(
                 onClick = onBack,
             )
             Avatar(title = title, key = chatKey, sizeDp = 36, photo = avatar)
-            Column(Modifier.weight(1f)) {
+            Column(
+                Modifier.weight(1f).clickable(onClick = onOpenProfile),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
                 Text(
                     title,
                     color = Ink,
@@ -330,7 +399,7 @@ internal fun DialogScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (busy) "обновляю…" else "Telegram",
+                    if (busy) "обновляю…" else "Telegram · профиль",
                     color = Muted,
                     fontSize = 11.sp,
                 )
@@ -359,7 +428,14 @@ internal fun DialogScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             contentPadding = PaddingValues(vertical = Gap.m),
         ) {
-            items(messages, key = { it.id }) { message -> Bubble(message) }
+            items(messages, key = { it.id }) { message ->
+                Bubble(
+                    message = message,
+                    onReply = onReply,
+                    onDelete = onDelete,
+                    onPhoto = onPhoto,
+                )
+            }
         }
 
         if (status.isNotEmpty()) {
@@ -403,42 +479,133 @@ internal fun DialogScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(message: MessageEntry) {
+private fun Bubble(
+    message: MessageEntry,
+    onReply: (MessageEntry) -> Unit,
+    onDelete: (MessageEntry) -> Unit,
+    onPhoto: suspend (Int) -> String?,
+) {
+    val clipboard = LocalClipboardManager.current
+    var menu by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    var photoPath by remember(message.id) { mutableStateOf<String?>(null) }
+    var photoFailed by remember(message.id) { mutableStateOf(false) }
+
+    LaunchedEffect(message.id, message.hasPhoto) {
+        if (message.hasPhoto) {
+            photoPath = runCatching { onPhoto(message.id) }.getOrNull()
+            photoFailed = photoPath.isNullOrEmpty()
+        }
+    }
+
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
     ) {
-        Surface(
-            color = if (message.outgoing) Accent.copy(alpha = 0.28f) else Ink.copy(alpha = 0.07f),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.widthIn(max = 310.dp),
-        ) {
-            Row(
-                Modifier.padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Box {
+            Surface(
+                color = if (message.outgoing) Accent.copy(alpha = 0.28f) else Ink.copy(alpha = 0.07f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.widthIn(max = 310.dp)
+                    .combinedClickable(onClick = {}, onLongClick = { menu = true }),
             ) {
-                Text(
-                    message.text.ifEmpty { "—" },
-                    color = Ink,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(clockOf(message.whenUnix), color = Muted, fontSize = 10.sp)
-                    if (message.outgoing) {
-                        Icon(
-                            Icons.Filled.DoneAll,
-                            contentDescription = "Отправлено",
-                            tint = Muted,
-                            modifier = Modifier.size(13.dp).padding(start = 3.dp),
-                        )
+                Column(
+                    Modifier.padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (message.hasPhoto) {
+                        PhotoContent(path = photoPath, failed = photoFailed)
+                    }
+                    Row(
+                        Modifier.padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (message.text.isNotEmpty()) {
+                            Text(
+                                message.text,
+                                color = Ink,
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(clockOf(message.whenUnix), color = Muted, fontSize = 10.sp)
+                            if (message.outgoing) {
+                                Icon(
+                                    Icons.Filled.DoneAll,
+                                    contentDescription = "Отправлено",
+                                    tint = Muted,
+                                    modifier = Modifier.size(13.dp).padding(start = 3.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Копировать") },
+                    onClick = {
+                        menu = false
+                        clipboard.setText(AnnotatedString(message.text))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Ответить") },
+                    onClick = { menu = false; onReply(message) },
+                )
+                DropdownMenuItem(
+                    text = { Text("Удалить") },
+                    onClick = { menu = false; confirm = true },
+                )
+            }
         }
+    }
+
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Удалить сообщение?") },
+            text = { Text("Оно исчезнет и у собеседника.") },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; onDelete(message) }) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirm = false }) { Text("Отмена") }
+            },
+        )
+    }
+}
+
+/** Фото сообщения: пока грузится — серая плашка, ошибка — подпись. */
+@Composable
+private fun PhotoContent(path: String?, failed: Boolean) {
+    val bitmap = remember(path) {
+        path?.takeIf { it.isNotEmpty() }?.let { BitmapFactory.decodeFile(it) }
+    }
+    when {
+        bitmap != null -> Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Фото",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .widthIn(max = 296.dp)
+                .heightIn(min = 120.dp, max = 380.dp)
+                .clip(RoundedCornerShape(12.dp)),
+        )
+        failed -> Text("фото недоступно", color = Muted, fontSize = 12.sp)
+        else -> Box(
+            modifier = Modifier
+                .width(220.dp)
+                .height(150.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Ink.copy(alpha = 0.06f)),
+            contentAlignment = Alignment.Center,
+        ) { Text("фото…", color = Muted, fontSize = 12.sp) }
     }
 }
 

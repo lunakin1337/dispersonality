@@ -29,6 +29,10 @@ pub struct LiveChat {
     pub unread: i32,
     /// Путь к скачанной фотографии профиля; пусто — буква.
     pub avatar: String,
+    /// Вид пира: `user`, `group`, `channel`, `community`.
+    pub kind: String,
+    /// Открытый @username без собаки; пусто, если нет.
+    pub username: String,
 }
 
 /// Сообщение диалога для экрана мессенджера (ADR 0016).
@@ -39,6 +43,15 @@ pub struct LiveMessage {
     /// Время отправки в секундах unix.
     pub when_unix: i64,
     pub text: String,
+    /// У сообщения есть фото — можно запросить `livePhoto`.
+    pub has_photo: bool,
+}
+
+/// Скачанная фотография профиля чата.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LiveAvatar {
+    pub key: String,
+    pub path: String,
 }
 
 struct Live {
@@ -246,8 +259,50 @@ pub fn live_chats(limit: u32, avatar_dir: String) -> Result<Vec<LiveChat>, FfiEr
             last_when: row.last_when,
             unread: row.unread,
             avatar: row.avatar,
+            kind: row.kind,
+            username: row.username,
         })
         .collect())
+}
+
+/// Догрузить фотографии профилей пачкой: вызывать после показа списка.
+#[uniffi::export]
+pub fn live_avatars(keys: Vec<String>, dir: String) -> Result<Vec<LiveAvatar>, FfiError> {
+    if dir.trim().is_empty() || keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut guard = lock()?;
+    let live = opened(&mut guard)?;
+    let path = std::path::PathBuf::from(dir.trim());
+    let found = live.runtime.block_on(live.flow.avatar_fetch(&keys, &path));
+    Ok(found
+        .into_iter()
+        .map(|(key, path)| LiveAvatar { key, path })
+        .collect())
+}
+
+/// Скачать фото сообщения в кэш и вернуть путь к файлу.
+#[uniffi::export]
+pub fn live_photo(key: String, message_id: i32, dir: String) -> Result<String, FfiError> {
+    if dir.trim().is_empty() {
+        return Err(FfiError::new("нет папки для фото"));
+    }
+    let mut guard = lock()?;
+    let live = opened(&mut guard)?;
+    let path = std::path::PathBuf::from(dir.trim());
+    live.runtime
+        .block_on(live.flow.photo(&key, message_id, &path))
+        .map_err(FfiError::new)
+}
+
+/// Удалить сообщение из чата.
+#[uniffi::export]
+pub fn live_delete(key: String, message_id: i32) -> Result<(), FfiError> {
+    let mut guard = lock()?;
+    let live = opened(&mut guard)?;
+    live.runtime
+        .block_on(live.flow.delete_message(&key, message_id))
+        .map_err(FfiError::new)
 }
 
 /// История открытого диалога: старые сообщения сверху.
@@ -291,6 +346,7 @@ fn message_record(message: session::chat::ChatMessage) -> LiveMessage {
         outgoing: message.outgoing,
         when_unix: message.when,
         text: message.text,
+        has_photo: message.has_photo,
     }
 }
 

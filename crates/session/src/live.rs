@@ -51,6 +51,10 @@ pub enum LiveError {
     UnknownChat,
     #[error("пустое сообщение не отправляется")]
     EmptyMessage,
+    #[error("в сообщении нет фото")]
+    NoPhoto,
+    #[error("сообщение не найдено в последних 200")]
+    MessageNotFound,
 }
 
 impl From<InvocationError> for LiveError {
@@ -160,6 +164,29 @@ fn has_photo(peer: &grammers_client::peer::Peer) -> bool {
     }
 }
 
+/// Вид пира строкой: интерфейс решает по нему, контакт это или группа.
+pub fn peer_kind(peer: &grammers_client::peer::Peer) -> &'static str {
+    use grammers_client::peer::Peer;
+    match peer {
+        Peer::User(_) => "user",
+        Peer::Group(_) => "group",
+        Peer::Channel(_) => "channel",
+        Peer::Community(_) => "community",
+    }
+}
+
+/// Открытый @username без собаки; пусто, если его нет.
+pub fn peer_username(peer: &grammers_client::peer::Peer) -> String {
+    use grammers_client::peer::Peer;
+    let name = match peer {
+        Peer::User(user) => user.username(),
+        Peer::Group(group) => group.username(),
+        Peer::Channel(channel) => channel.username(),
+        Peer::Community(_) => None,
+    };
+    name.unwrap_or_default().to_string()
+}
+
 pub struct LiveSession {
     client: Client,
     store: Arc<crate::file_session::FileSession>,
@@ -228,7 +255,12 @@ impl LiveSession {
             };
             let avatar = match avatar_dir {
                 Some(dir) if has_photo(&peer) => {
-                    self.avatar_for(dialog.peer_ref(), &key, dir).await
+                    let path = dir.join(format!("{}.jpg", short_hash(&key)));
+                    if path.exists() {
+                        path.display().to_string()
+                    } else {
+                        String::new()
+                    }
                 }
                 _ => String::new(),
             };
@@ -244,6 +276,8 @@ impl LiveSession {
                 last_when,
                 unread: unread_of(&dialog.raw),
                 avatar,
+                kind: peer_kind(&peer).to_string(),
+                username: peer_username(&peer),
             });
         }
         Ok(rows)
@@ -273,6 +307,58 @@ impl LiveSession {
             }
             _ => String::new(),
         }
+    }
+
+    /// Догрузить фотографии профилей пачкой: список показывается сразу с тем,
+    /// что уже в кэше, а картинки приходят следом и не держат первый экран.
+    pub async fn avatar_fetch(
+        &self,
+        keys: &[String],
+        dir: &std::path::Path,
+    ) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for key in keys {
+            let Some(peer) = self.peers.get(key).copied() else {
+                continue;
+            };
+            let path = self.avatar_for(peer, key, dir).await;
+            if !path.is_empty() {
+                out.push((key.clone(), path));
+            }
+        }
+        out
+    }
+
+    /// Фото из сообщения: качается один раз в кэш, имя — хеш чата и номер.
+    pub async fn photo(
+        &mut self,
+        key: &str,
+        message_id: i32,
+        dir: &std::path::Path,
+    ) -> Result<String, LiveError> {
+        let peer = *self.peers.get(key).ok_or(LiveError::UnknownChat)?;
+        let path = dir.join(format!("{}-{}.jpg", short_hash(key), message_id));
+        if path.exists() {
+            return Ok(path.display().to_string());
+        }
+        let mut messages = self.client.iter_messages(peer).limit(200);
+        while let Some(message) = messages.next().await? {
+            if message.id() != message_id {
+                continue;
+            }
+            let photo = message.photo().ok_or(LiveError::NoPhoto)?;
+            tokio::fs::create_dir_all(dir).await?;
+            self.client.download_media(&photo, &path).await?;
+            return Ok(path.display().to_string());
+        }
+        Err(LiveError::MessageNotFound)
+    }
+
+    /// Удалить сообщение у себя и у собеседника (`deleteMessages` с revoke).
+    pub async fn delete_message(&mut self, key: &str, message_id: i32) -> Result<(), LiveError> {
+        let peer = *self.peers.get(key).ok_or(LiveError::UnknownChat)?;
+        self.client.delete_messages(peer, &[message_id]).await?;
+        Ok(())
     }
 
     /// История открытого диалога: старые сверху, чтобы пузыри шли как в чате.
@@ -478,6 +564,30 @@ impl LiveFlow {
     pub async fn mark_read(&mut self, key: &str) -> Result<(), LiveError> {
         self.session.mark_read(key).await
     }
+
+    /// Фотографии профилей пачкой, после того как список уже на экране.
+    pub async fn avatar_fetch(
+        &self,
+        keys: &[String],
+        dir: &std::path::Path,
+    ) -> Vec<(String, String)> {
+        self.session.avatar_fetch(keys, dir).await
+    }
+
+    /// Скачать фото сообщения в кэш и вернуть путь.
+    pub async fn photo(
+        &mut self,
+        key: &str,
+        message_id: i32,
+        dir: &std::path::Path,
+    ) -> Result<String, LiveError> {
+        self.session.photo(key, message_id, dir).await
+    }
+
+    /// Удалить сообщение из чата.
+    pub async fn delete_message(&mut self, key: &str, message_id: i32) -> Result<(), LiveError> {
+        self.session.delete_message(key, message_id).await
+    }
 }
 
 /// Сообщение grammers → строка диалога для интерфейса (ADR 0016).
@@ -487,6 +597,7 @@ pub fn chat_message(m: &Message) -> ChatMessage {
         outgoing: m.outgoing(),
         when: m.date().as_second(),
         text: m.text().to_string(),
+        has_photo: m.photo().is_some(),
     }
 }
 

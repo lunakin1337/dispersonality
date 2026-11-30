@@ -1,8 +1,13 @@
 package ru.dispersonality.client
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -35,6 +40,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +76,12 @@ import uniffi.dispersonality_ffi.vkTrackUrl
 
 internal const val VkPrefs = "vk"
 internal const val VkTokenKey = "token"
+
+/// VK пускает обычный браузер, но не WebView: без своего User-Agent
+/// страница входа отвечает ошибкой «неподдерживаемый браузер».
+private const val VkUserAgent =
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
 internal const val VkNameKey = "account"
 
 internal fun vkPrefs(context: Context) =
@@ -510,6 +522,9 @@ internal fun VkLoginScreen(onToken: (String) -> Unit, onBack: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var progress by remember { mutableIntStateOf(0) }
     var finished by remember { mutableStateOf(false) }
+    var manualOpen by remember { mutableStateOf(false) }
+    var manual by remember { mutableStateOf("") }
+    val context = LocalContext.current
 
     fun handoff(url: String?) {
         if (finished) return
@@ -555,13 +570,62 @@ internal fun VkLoginScreen(onToken: (String) -> Unit, onBack: () -> Unit) {
                 attempt += 1
             }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Gap.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = { manualOpen = !manualOpen }) {
+                Text(if (manualOpen) "Скрыть ручной вход" else "Вставить токен вручную")
+            }
+            TextButton(onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VkAuthUrl)))
+                }
+            }) { Text("Открыть в браузере") }
+        }
+        if (manualOpen) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Gap.l, vertical = Gap.s),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Gap.s),
+            ) {
+                OutlinedTextField(
+                    value = manual,
+                    onValueChange = { manual = it },
+                    label = { Text("access_token") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    enabled = manual.trim().length > 20,
+                    onClick = {
+                        finished = true
+                        onToken(manual.trim())
+                    },
+                ) { Text("Войти") }
+            }
+            Text(
+                "Токен можно скопировать из адреса после входа в браузере: " +
+                    "он идёт после access_token= и до &.",
+                style = Type.small,
+                color = Muted,
+                modifier = Modifier.padding(horizontal = Gap.l),
+            )
+        }
         key(attempt) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.userAgentString = VkUserAgent
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.loadsImagesAutomatically = true
+                    val page = this
+                    CookieManager.getInstance().apply {
+                        setAcceptCookie(true)
+                        setAcceptThirdPartyCookies(page, true)
+                    }
                     webChromeClient = object : android.webkit.WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             progress = newProgress
@@ -589,10 +653,22 @@ internal fun VkLoginScreen(onToken: (String) -> Unit, onBack: () -> Unit) {
                                 error = "VK не открылся: ${problem.description}"
                             }
                         }
+
+                        override fun onReceivedHttpError(
+                            view: WebView,
+                            request: WebResourceRequest,
+                            response: WebResourceResponse,
+                        ) {
+                            if (request.isForMainFrame) {
+                                error = "VK ответил ${response.statusCode} — нажмите «Повторить» " +
+                                    "или войдите через браузер."
+                            }
+                        }
                     }
                     loadUrl(VkAuthUrl)
                 }
             },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         )
         }
     }

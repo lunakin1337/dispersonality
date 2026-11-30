@@ -18,6 +18,10 @@ pub struct ChatRow {
     pub unread: i32,
     /// Путь к скачанной фотографии профиля; пусто — рисуем букву.
     pub avatar: String,
+    /// Вид пира: `user`, `group`, `channel` или `community`.
+    pub kind: String,
+    /// Открытый @username, если он есть.
+    pub username: String,
 }
 
 /// Сообщение в открытом диалоге.
@@ -27,6 +31,21 @@ pub struct ChatMessage {
     pub outgoing: bool,
     pub when: i64,
     pub text: String,
+    /// У сообщения есть фото — его можно запросить через `photo`.
+    pub has_photo: bool,
+}
+
+impl ChatMessage {
+    /// Сообщение без вложений: обычный текстовый пузырь.
+    pub fn text(id: i32, outgoing: bool, when: i64, text: impl Into<String>) -> Self {
+        Self {
+            id,
+            outgoing,
+            when,
+            text: text.into(),
+            has_photo: false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -42,21 +61,20 @@ mod tests {
             last_when: 1_700_000_000,
             unread: 3,
             avatar: String::new(),
+            kind: "channel".to_string(),
+            username: "kanal".to_string(),
         };
         assert_eq!(row.last_text, "привет");
         assert_eq!(row.last_when, 1_700_000_000);
         assert_eq!(row.unread, 3);
+        assert_eq!(row.username, "kanal");
     }
 
     #[test]
     fn chat_message_marks_outgoing() {
-        let mine = ChatMessage {
-            id: 7,
-            outgoing: true,
-            when: 0,
-            text: "ок".to_string(),
-        };
+        let mine = ChatMessage::text(7, true, 0, "ок");
         assert!(mine.outgoing);
         assert_eq!(mine.id, 7);
+        assert!(!mine.has_photo);
     }
 }

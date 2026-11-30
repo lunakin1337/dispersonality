@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 internal fun ScreenHeader(
     title: String,
     subtitle: String = "",
+    leading: (@Composable () -> Unit)? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -43,6 +44,7 @@ internal fun ScreenHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Gap.m),
     ) {
+        leading?.invoke()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = Type.screen, color = Ink)
             if (subtitle.isNotEmpty()) {

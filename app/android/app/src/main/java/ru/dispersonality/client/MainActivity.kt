@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,13 +31,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.dispersonality_ffi.liveAvatars
 import uniffi.dispersonality_ffi.liveBegin
 import uniffi.dispersonality_ffi.liveChats
+import uniffi.dispersonality_ffi.liveClose
+import uniffi.dispersonality_ffi.liveDelete
 import uniffi.dispersonality_ffi.liveHistory
 import uniffi.dispersonality_ffi.liveMarkRead
 import uniffi.dispersonality_ffi.liveNext
 import uniffi.dispersonality_ffi.liveOpen
 import uniffi.dispersonality_ffi.livePause
+import uniffi.dispersonality_ffi.livePhoto
 import uniffi.dispersonality_ffi.liveResume
 import uniffi.dispersonality_ffi.liveSend
 import uniffi.dispersonality_ffi.liveSubmitCode
@@ -107,6 +114,7 @@ private fun Client() {
     var chatStatus by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var chatTick by remember { mutableIntStateOf(0) }
+    var profileKey by remember { mutableStateOf("") }
 
     // Плеер живёт на уровне экрана: музыка не обрывается при переходе в чаты.
     val music = remember { MusicController(context) }
@@ -131,6 +139,24 @@ private fun Client() {
             }
             chatsLoaded = true
             if (chats.isEmpty() && !quiet) chatStatus = "диалогов не видно — обновите список"
+            // Фото профилей догружаем следом: список уже на экране, аватары
+            // подставляются по мере скачивания, первый экран не ждёт сеть.
+            val missing = chats.filter { it.avatar.isEmpty() }.map { it.key }
+            if (missing.isNotEmpty()) {
+                val dir = File(context.cacheDir, "avatars").absolutePath
+                val found = withContext(Dispatchers.IO) {
+                    livePause()
+                    try {
+                        runCatching { liveAvatars(missing, dir) }.getOrDefault(emptyList())
+                    } finally {
+                        liveResume()
+                    }
+                }
+                if (found.isNotEmpty()) {
+                    val byKey = found.associate { it.key to it.path }
+                    chats = chats.map { row -> byKey[row.key]?.let { row.copy(avatar = it) } ?: row }
+                }
+            }
         } catch (e: Exception) {
             if (!quiet) chatStatus = describe(e)
         } finally {
@@ -195,6 +221,56 @@ private fun Client() {
             chatStatus = describe(e)
         } finally {
             chatBusy = false
+        }
+    }
+
+    suspend fun photoFor(messageId: Int): String? {
+        val key = openKey
+        if (key.isEmpty()) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                livePause()
+                try {
+                    livePhoto(key, messageId, File(context.cacheDir, "photos").absolutePath)
+                } finally {
+                    liveResume()
+                }
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    suspend fun deleteMessage(message: MessageEntry) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                livePause()
+                try {
+                    liveDelete(openKey, message.id)
+                } finally {
+                    liveResume()
+                }
+            }
+        }
+        messages = messages.filterNot { it.id == message.id }
+    }
+
+    fun logoutTelegram() {
+        listenJob?.cancel()
+        listenJob = null
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { liveClose() } }
+            prefs.edit().clear().apply()
+            runCatching { File(sessionPath).delete() }
+            LiveService.stop(context)
+            chats = emptyList()
+            chatsLoaded = false
+            messages = emptyList()
+            openKey = ""
+            openTitle = ""
+            profileKey = ""
+            liveStage = "off"
+            liveStatus = ""
+            screen = "chats"
+            tab = "chats"
         }
     }
 
@@ -361,77 +437,162 @@ private fun Client() {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Bg).systemBarsPadding()) {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) {
-                when {
-                    screen == "login" -> TelegramLoginScreen(
-                        apiId = apiId,
-                        onApiId = { apiId = it },
-                        apiHash = apiHash,
-                        onApiHash = { apiHash = it },
-                        phone = phone,
-                        onPhone = { phone = it },
-                        code = code,
-                        onCode = { code = it },
-                        stage = liveStage,
-                        busy = liveBusy,
-                        status = liveStatus,
-                        onRequestCode = { requestCode() },
-                        onSubmitCode = { submitCode() },
-                        onBack = { screen = "chats" },
-                    )
+    fun openChat(chat: ChatEntry) {
+        profileKey = ""
+        openKey = chat.key
+        openTitle = chat.title
+        messages = emptyList()
+        chatStatus = ""
+        screen = "dialog"
+        scope.launch {
+            markRead(chat.key)
+            loadHistory(chat.key)
+        }
+    }
 
-                    tab == "music" -> MusicScreen(controller = music)
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val version = "0.7.0"
 
-                    screen == "dialog" -> DialogScreen(
-                        title = openTitle,
-                        chatKey = openKey,
-                        avatar = chats.firstOrNull { it.key == openKey }?.avatar ?: "",
-                        messages = messages,
-                        draft = draft,
-                        onDraft = { draft = it },
-                        busy = chatBusy,
-                        status = chatStatus,
-                        onSend = { scope.launch { sendDraft(openKey) } },
-                        onRefresh = { scope.launch { loadHistory(openKey) } },
-                        onBack = {
-                            screen = "chats"
-                            draft = ""
-                            scope.launch { loadChats() }
-                        },
-                    )
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = screen == "chats" && tab == "chats",
+        drawerContent = {
+            AppDrawer(
+                name = if (authorized) "Мой профиль" else "Не подключён",
+                phone = phone,
+                contacts = chats.count { it.isUser },
+                tab = tab,
+                version = version,
+                onTab = {
+                    tab = it
+                    if (it == "chats") screen = "chats"
+                    scope.launch { drawer.close() }
+                },
+                onContacts = {
+                    screen = "contacts"
+                    scope.launch { drawer.close() }
+                },
+                onSettings = {
+                    screen = "settings"
+                    scope.launch { drawer.close() }
+                },
+            )
+        },
+    ) {
+        Box(Modifier.fillMaxSize().background(Bg).systemBarsPadding()) {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) {
+                    when {
+                        screen == "login" -> TelegramLoginScreen(
+                            apiId = apiId,
+                            onApiId = { apiId = it },
+                            apiHash = apiHash,
+                            onApiHash = { apiHash = it },
+                            phone = phone,
+                            onPhone = { phone = it },
+                            code = code,
+                            onCode = { code = it },
+                            stage = liveStage,
+                            busy = liveBusy,
+                            status = liveStatus,
+                            onRequestCode = { requestCode() },
+                            onSubmitCode = { submitCode() },
+                            onBack = { screen = "chats" },
+                        )
 
-                    else -> ChatListScreen(
-                        chats = chats,
-                        busy = chatBusy,
-                        status = chatStatus,
-                        offline = !authorized,
-                        onRefresh = {
-                            if (!authorized) screen = "login" else scope.launch { loadChats() }
-                        },
-                        onOpen = { chat ->
-                            openKey = chat.key
-                            openTitle = chat.title
-                            messages = emptyList()
-                            chatStatus = ""
-                            screen = "dialog"
-                            scope.launch {
-                                markRead(chat.key)
-                                loadHistory(chat.key)
-                            }
-                        },
-                        onLogin = { screen = "login" },
-                    )
+                        screen == "profile" -> ProfileScreen(
+                            chat = chats.firstOrNull { it.key == profileKey },
+                            phone = phone,
+                            onBack = { screen = "chats" },
+                            onWrite = { chat -> openChat(chat) },
+                        )
+
+                        screen == "contacts" -> ContactsScreen(
+                            chats = chats,
+                            onBack = { screen = "chats" },
+                            onOpen = { chat -> openChat(chat) },
+                            onProfile = {
+                                profileKey = it.key
+                                screen = "profile"
+                            },
+                        )
+
+                        screen == "settings" -> SettingsScreen(
+                            phone = phone,
+                            apiId = apiId,
+                            version = version,
+                            vkConnected = vkPrefs(context)
+                                .getString(VkTokenKey, "").orEmpty().isNotBlank(),
+                            onBack = { screen = "chats" },
+                            onLogout = { logoutTelegram() },
+                            onVkLogout = {
+                                vkPrefs(context).edit().remove(VkTokenKey).remove(VkNameKey).apply()
+                            },
+                        )
+
+                        tab == "music" -> MusicScreen(controller = music)
+
+                        screen == "dialog" -> DialogScreen(
+                            title = openTitle,
+                            chatKey = openKey,
+                            avatar = chats.firstOrNull { it.key == openKey }?.avatar ?: "",
+                            messages = messages,
+                            draft = draft,
+                            onDraft = { draft = it },
+                            busy = chatBusy,
+                            status = chatStatus,
+                            onSend = { scope.launch { sendDraft(openKey) } },
+                            onRefresh = { scope.launch { loadHistory(openKey) } },
+                            onBack = {
+                                screen = "chats"
+                                draft = ""
+                                scope.launch { loadChats() }
+                            },
+                            onOpenProfile = {
+                                profileKey = openKey
+                                screen = "profile"
+                            },
+                            onReply = { message ->
+                                draft = "«${message.text.take(80)}» "
+                            },
+                            onDelete = { message -> scope.launch { deleteMessage(message) } },
+                            onPhoto = { id -> photoFor(id) },
+                        )
+
+                        else -> ChatListScreen(
+                            chats = chats,
+                            busy = chatBusy,
+                            status = chatStatus,
+                            offline = !authorized,
+                            onRefresh = {
+                                if (!authorized) screen = "login" else scope.launch { loadChats() }
+                            },
+                            onOpen = { chat -> openChat(chat) },
+                            onLogin = { screen = "login" },
+                            onMenu = { scope.launch { drawer.open() } },
+                            onProfile = {
+                                profileKey = it.key
+                                screen = "profile"
+                            },
+                            onRead = {
+                                scope.launch {
+                                    chats = clearUnread(chats, it.key)
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { liveMarkRead(it.key) }
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
-            }
 
-            if (screen != "login" && authorized && music.current != null) {
-                MiniPlayer(controller = music)
-            }
+                if (screen != "login" && authorized && music.current != null) {
+                    MiniPlayer(controller = music)
+                }
 
-            if (screen != "login") {
-                BottomBar(tab = tab, onTab = { tab = it; if (it == "chats") screen = "chats" })
+                if (screen != "login") {
+                    BottomBar(tab = tab, onTab = { tab = it; if (it == "chats") screen = "chats" })
+                }
             }
         }
     }
