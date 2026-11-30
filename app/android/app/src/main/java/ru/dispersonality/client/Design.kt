@@ -51,6 +51,17 @@ internal object Type {
     val caption = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.6.sp)
 }
 
+/// Потолок полоски у каждой метрики профиля; доли (ночные, TTR) уже нормированы на 1.
+internal val MetricScales = listOf(120.0, 4_000.0, 60.0, 1.0, 1.0, 15.0)
+
+/// Доля полоски 0..1: у каждой метрики своя граница, иначе крупная схлопывает
+/// остальные в точку. Индекс вне таблицы — `fallbackMax`, ноль — пустая полоска.
+internal fun metricFraction(index: Int, value: Double, fallbackMax: Double = 0.0): Float {
+    val scale = MetricScales.getOrElse(index) { fallbackMax }
+    if (scale <= 0.0) return 0f
+    return (kotlin.math.abs(value) / scale).coerceIn(0.0, 1.0).toFloat()
+}
+
 private val Scheme = darkColorScheme(
     primary = Accent,
     onPrimary = Bg,
