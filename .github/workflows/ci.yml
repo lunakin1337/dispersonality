@@ -17,9 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Системный sqlite (rusqlite без bundled, ADR 0007)
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
